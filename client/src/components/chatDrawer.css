@@ -1,0 +1,437 @@
+.fw-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(5, 4, 10, 0.62);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  display: flex;
+}
+
+.fw-drawer-panel {
+  width: min(82%, 312px);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(170deg, rgba(22, 18, 34, 0.98) 0%, rgba(11, 9, 18, 0.99) 100%);
+  border-right: 1px solid rgba(212, 175, 55, 0.22);
+  box-shadow: 16px 0 44px rgba(0, 0, 0, 0.6);
+  color: #f4eee4;
+  padding-bottom: 68px;
+  box-sizing: border-box;
+}
+
+.fw-drawer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 14px 12px 16px;
+}
+
+.fw-drawer-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #faf4e8;
+  letter-spacing: 0.02em;
+}
+
+.fw-drawer-gold {
+  color: #e8c468;
+}
+
+.fw-drawer-muted {
+  color: rgba(235, 226, 212, 0.5);
+}
+
+.fw-drawer-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fw-drawer-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 238, 228, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fw-drawer-icon-btn:hover {
+  background: rgba(212, 175, 55, 0.15);
+  border-color: rgba(212, 175, 55, 0.35);
+}
+
+.fw-drawer-search {
+  margin: 0 14px 10px 14px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fw-drawer-search input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #fff;
+  font-size: 12.5px;
+}
+
+.fw-drawer-search button {
+  background: transparent;
+  border: none;
+  color: rgba(235, 226, 212, 0.6);
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+}
+
+.fw-drawer-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 12px 12px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.fw-drawer-shortcut {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(244, 238, 228, 0.88);
+  font-size: 13.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.fw-drawer-shortcut:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.fw-drawer-shortcut.primary {
+  background: rgba(212, 175, 55, 0.12);
+  border-color: rgba(212, 175, 55, 0.3);
+  color: #f6dc93;
+  font-weight: 600;
+}
+
+.fw-drawer-shortcut.active {
+  background: rgba(182, 149, 248, 0.14);
+  border-color: rgba(182, 149, 248, 0.35);
+  color: #e3d4ff;
+}
+
+.fw-drawer-count-badge {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(245, 233, 208, 0.85);
+}
+
+.fw-drawer-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 10px 14px 10px;
+}
+
+.fw-drawer-group {
+  margin-bottom: 12px;
+}
+
+.fw-drawer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px 8px;
+  font-size: 11.5px;
+  color: rgba(235, 226, 212, 0.48);
+  font-weight: 600;
+}
+
+.fw-drawer-back-link {
+  background: transparent;
+  border: none;
+  color: #e8c468;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.fw-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fw-drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  color: rgba(244, 238, 228, 0.84);
+  transition: background 0.14s ease;
+  position: relative;
+}
+
+.fw-drawer-item:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.fw-drawer-item.active {
+  background: rgba(212, 175, 55, 0.13);
+  color: #f7e1a0;
+}
+
+.fw-drawer-item-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: rgba(235, 226, 212, 0.72);
+}
+
+.fw-drawer-item.active .fw-drawer-item-icon {
+  background: rgba(212, 175, 55, 0.2);
+  color: #f6dc93;
+}
+
+.fw-drawer-item-title {
+  flex: 1;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fw-drawer-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.fw-drawer-item:hover .fw-drawer-item-actions,
+.fw-drawer-item.active .fw-drawer-item-actions {
+  opacity: 1;
+}
+
+.fw-drawer-item-actions button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: rgba(235, 226, 212, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fw-drawer-item-actions button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.fw-drawer-item-actions button.danger:hover {
+  color: #ff8c8c;
+}
+
+.fw-drawer-rename-box {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fw-drawer-rename-box input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(212, 175, 55, 0.5);
+  background: rgba(10, 8, 16, 0.85);
+  color: #fff;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.fw-drawer-rename-box button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: #e8c468;
+  color: #14101c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fw-drawer-memory-hint {
+  margin: 0 8px 10px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(235, 226, 212, 0.56);
+}
+
+.fw-drawer-memory-form {
+  display: flex;
+  gap: 6px;
+  padding: 0 6px 10px 6px;
+}
+
+.fw-drawer-memory-form input {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #fff;
+  font-size: 12px;
+  outline: none;
+}
+
+.fw-drawer-memory-form button {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: none;
+  background: linear-gradient(135deg, #f3d586, #d4af37);
+  color: #14101c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fw-drawer-memory-form button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.fw-drawer-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+.fw-drawer-memory-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12px;
+  line-height: 1.4;
+  color: #f3ece0;
+}
+
+.fw-drawer-memory-item button {
+  background: transparent;
+  border: none;
+  color: rgba(235, 226, 212, 0.45);
+  cursor: pointer;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.fw-drawer-memory-item button:hover {
+  color: #ff8c8c;
+}
+
+.fw-drawer-empty {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: rgba(235, 226, 212, 0.48);
+  line-height: 1.5;
+}
+
+.fw-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(12, 10, 18, 0.6);
+}
+
+.fw-drawer-user {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: transparent;
+  border: none;
+  color: #f5efe6;
+  cursor: pointer;
+  padding: 2px 4px;
+  min-width: 0;
+}
+
+.fw-drawer-user-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid rgba(212, 175, 55, 0.5);
+  flex-shrink: 0;
+}
+
+.fw-drawer-user-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fw-drawer-credits-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.32);
+  background: rgba(212, 175, 55, 0.1);
+  color: #f5dc93;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+}

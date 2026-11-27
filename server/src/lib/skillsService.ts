@@ -632,11 +632,23 @@ async function handleVenueAuth(command: string, args: string[]): Promise<any> {
   throw new Error(`Unknown venue auth command: ${command}`);
 }
 
+function redactArgs(args: string[]): string {
+  const sensitiveFlags = new Set(['--phone', '--code', '--token', '--code-word']);
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    out.push(args[i]);
+    if (sensitiveFlags.has(args[i]) && i + 1 < args.length) {
+      out.push('***');
+      i++;
+    }
+  }
+  return out.join(' ');
+}
+
 // ── Exported API Interceptors ──────────────────────────────────────────
 export async function runPythonScript(scriptPath: string, args: string[]): Promise<any> {
-  console.log(`[skillsService] Intercepted Python command: python ${scriptPath} ${args.join(' ')}`);
-  
   const scriptName = path.basename(scriptPath);
+  console.log(`[skillsService] Dispatch ${scriptName} ${redactArgs(args)}`);
   if (scriptName === 'auth.py') {
     const command = args[0];
     return await handleCouponAuth(command, args);
@@ -647,9 +659,8 @@ export async function runPythonScript(scriptPath: string, args: string[]): Promi
 }
 
 export async function runVenuePythonScript(scriptPath: string, args: string[]): Promise<any> {
-  console.log(`[skillsService] Intercepted Venue Python command: python ${scriptPath} ${args.join(' ')}`);
-  
   const scriptName = path.basename(scriptPath);
+  console.log(`[skillsService] Dispatch venue/${scriptName} ${redactArgs(args)}`);
   if (scriptName === 'bind.py') {
     const command = args[0];
     return await handleVenueBind(command, args);

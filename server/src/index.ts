@@ -1,10 +1,11 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import axios from 'axios';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import QRCode from 'qrcode';
+import crypto from 'crypto';
 
 import fs from 'fs';
 import path from 'path';
@@ -20,6 +21,18 @@ import { createRequire } from 'module';
 import { buildChatGraph } from './agents/chatGraph.js';
 import { streamGraphToSSE } from './lib/streaming.js';
 import { runPythonScript, runVenuePythonScript } from './lib/skillsService.js';
+import { getAIConfig } from './lib/llm.js';
+import { getAmapRouteTravel, getMcpIntegrationStatus, getRealtimeWeather } from './lib/mcpTools.js';
+import {
+  creditsService,
+  CreditHttpError,
+  RESERVE_CHAT_UNITS,
+  RESERVE_PLAN_UNITS,
+  RESERVE_READING_UNITS,
+  type TokenUsageInput,
+} from './lib/credits.js';
+import { chatMemoryService } from './lib/memory.js';
+import { userProfileService } from './lib/profiles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,8 +41,6 @@ const require = createRequire(import.meta.url);
 const execFileAsync = promisify(execFile);
 const chatGraph = buildChatGraph();
 
-dotenv.config();
-
 const app = express();
 const PORT = process.env.PORT || 3002;
 
@@ -37,9 +48,8 @@ const PORT = process.env.PORT || 3002;
 const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
 const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
-console.log('Supabase Backend Init (Trimmed):', { 
+console.log('Supabase Backend Init:', { 
   url: supabaseUrl ? 'Set' : 'MISSING', 
-  urlValue: supabaseUrl,
   key: supabaseAnonKey ? 'Set' : 'MISSING' 
 });
 
@@ -72,8 +82,62 @@ const FULL_BEAD_PALETTE = ARTKAL_DATA.map(b => b.hex.toUpperCase());
 const FULL_BEAD_NAMES = ARTKAL_DATA.map(b => b.name_zh);
 const FULL_BEAD_CODES = ARTKAL_DATA.map(b => b.code);
 
-app.use(cors());
+const allowedOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.length > 0) {
+      return callback(null, allowedOrigins.includes(origin));
+    }
+    const isLocalOrVercel =
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+      /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
+    return callback(null, isLocalOrVercel);
+  },
+  credentials: true,
+}));
 app.use(express.json({ limit: '20mb' }));
+
+// 轻量级内存限流中间件，防止短信轰炸与 LLM 额度被恶意刷爆
+function createRateLimiter(windowMs: number, maxRequests: number, message: string) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) {
+      if (entry.resetAt <= now) hits.delete(key);
+    }
+  }, Math.max(windowMs, 60_000));
+  cleanupTimer.unref?.();
+
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
+    const now = Date.now();
+    const record = hits.get(ip);
+    if (!record || record.resetAt <= now) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    record.count += 1;
+    if (record.count > maxRequests) {
+      return res.status(429).json({ error: message });
+    }
+    return next();
+  };
+}
+
+const authRateLimiter = createRateLimiter(60_000, 15, '认证请求过于频繁，请稍后再试');
+const aiRateLimiter = createRateLimiter(60_000, 30, 'AI 请求过于频繁，请稍后再试');
+const smsRateLimiter = createRateLimiter(60_000, 5, '验证码请求过于频繁，请稍后再试');
+
+app.use('/api/auth', authRateLimiter);
+app.use('/api/ai', aiRateLimiter);
+app.use('/api/agent/chat', aiRateLimiter);
+app.use('/api/agent/plan', aiRateLimiter);
+app.use('/api/agent/coupon/auth', smsRateLimiter);
 
 interface BeadGenerateRequest {
   dataUrl: string;
@@ -117,9 +181,39 @@ const PRESET_COUNTS: Record<'96' | '120' | '144' | '168' | '221', number> = {
 type BeadSession = {
   grid: number[][];
   palette: string[];
+  codes: string[];
+  names: string[];
+  expiresAt: number;
 };
 
+const BEAD_SESSION_TTL_MS = 60 * 60 * 1000; // 1 小时
+const BEAD_SESSION_MAX = 500;
 const beadSessions = new Map<string, BeadSession>();
+
+function setBeadSession(id: string, session: Omit<BeadSession, 'expiresAt'>): void {
+  const now = Date.now();
+  // 清理过期条目
+  for (const [key, val] of beadSessions) {
+    if (val.expiresAt <= now) beadSessions.delete(key);
+  }
+  // 超出容量上限时淘汰最早条目 (Map 保持插入顺序)
+  while (beadSessions.size >= BEAD_SESSION_MAX) {
+    const oldestKey = beadSessions.keys().next().value;
+    if (oldestKey === undefined) break;
+    beadSessions.delete(oldestKey);
+  }
+  beadSessions.set(id, { ...session, expiresAt: now + BEAD_SESSION_TTL_MS });
+}
+
+function getBeadSession(id: string): BeadSession | undefined {
+  const session = beadSessions.get(id);
+  if (!session) return undefined;
+  if (session.expiresAt <= Date.now()) {
+    beadSessions.delete(id);
+    return undefined;
+  }
+  return session;
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -440,7 +534,7 @@ app.post('/api/bead/generate', async (req, res) => {
             if (tx < 0 || ty < 0 || tx >= midW || ty >= midH) return;
             const ti = (ty * midW + tx) * 3;
             work[ti] += er * ratio;
-            work[ti + 1] += eg * eg * ratio;
+            work[ti + 1] += eg * ratio;
             work[ti + 2] += eb * ratio;
           };
           spread(x + 1, y, 7 / 16);
@@ -494,8 +588,13 @@ app.post('/api/bead/generate', async (req, res) => {
       raw: { width: previewW, height: previewH, channels: 3 },
     }).png().toBuffer();
 
-    const sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    beadSessions.set(sessionId, { grid, palette: activePalette });
+    const sessionId = crypto.randomUUID();
+    setBeadSession(sessionId, {
+      grid,
+      palette: activePalette,
+      codes: activeCodes,
+      names: activeNames,
+    });
     
     const payload: BeadGenerateResponse = {
       pixelUrl: `data:image/png;base64,${previewBuffer.toString('base64')}`,
@@ -521,7 +620,7 @@ app.post('/api/bead/generate', async (req, res) => {
 app.post('/api/bead/update-cell', (req, res) => {
   try {
     const { sessionId, row, col, colorIndex } = req.body as { sessionId: string; row: number; col: number; colorIndex: number };
-    const session = beadSessions.get(sessionId);
+    const session = getBeadSession(sessionId);
     if (!session) return res.status(404).json({ error: 'Session not found' });
     if (!Number.isInteger(row) || !Number.isInteger(col) || !Number.isInteger(colorIndex)) {
       return res.status(400).json({ error: 'Invalid params' });
@@ -536,32 +635,41 @@ app.post('/api/bead/update-cell', (req, res) => {
       index, 
       hex: session.palette[index], 
       count,
-      code: FULL_BEAD_CODES[index],
-      name: FULL_BEAD_NAMES[index]
+      code: session.codes[index] ?? FULL_BEAD_CODES[index],
+      name: session.names[index] ?? FULL_BEAD_NAMES[index]
     }));
     return res.json({ success: true, colorSummary, totalBeads: h * w, colorCount: colorSummary.length });
   } catch (error: any) {
-    return res.status(500).json({ error: error?.message || 'Update failed' });
+    return res.status(500).json({ error: 'Update failed' });
   }
 });
+
+function isValidBeadExportPayload(grid: unknown, palette: unknown): grid is number[][] {
+  if (!Array.isArray(grid) || !Array.isArray(palette)) return false;
+  if (grid.length === 0 || grid.length > 128) return false;
+  if (palette.length === 0 || palette.length > 256) return false;
+  const width = Array.isArray(grid[0]) ? grid[0].length : 0;
+  if (width === 0 || width > 128) return false;
+  return grid.every((row) => Array.isArray(row) && row.length === width);
+}
 
 app.post('/api/bead/export/png', async (req, res) => {
   try {
     const { grid, palette, cellSize = 12, showGrid = true } = req.body as { grid: number[][]; palette: string[]; cellSize?: number; showGrid?: boolean };
-    if (!Array.isArray(grid) || !Array.isArray(palette)) return res.status(400).json({ error: 'Invalid payload' });
+    if (!isValidBeadExportPayload(grid, palette)) return res.status(400).json({ error: 'Invalid or oversized grid/palette' });
     const rgb = palette.map(hexToRgb);
     const { raw, width, height } = renderPatternRaw(grid, rgb, Math.max(4, Math.min(30, cellSize)), showGrid);
     const png = await sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer();
     return res.json({ dataUrl: `data:image/png;base64,${png.toString('base64')}` });
   } catch (error: any) {
-    return res.status(500).json({ error: error?.message || 'Export PNG failed' });
+    return res.status(500).json({ error: 'Export PNG failed' });
   }
 });
 
 app.post('/api/bead/export/pdf', async (req, res) => {
   try {
     const { grid, palette, cellSize = 12, showGrid = true } = req.body as { grid: number[][]; palette: string[]; cellSize?: number; showGrid?: boolean };
-    if (!Array.isArray(grid) || !Array.isArray(palette)) return res.status(400).json({ error: 'Invalid payload' });
+    if (!isValidBeadExportPayload(grid, palette)) return res.status(400).json({ error: 'Invalid or oversized grid/palette' });
     const rgb = palette.map(hexToRgb);
     const { raw, width, height } = renderPatternRaw(grid, rgb, Math.max(4, Math.min(30, cellSize)), showGrid);
     const png = await sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer();
@@ -572,7 +680,7 @@ app.post('/api/bead/export/pdf', async (req, res) => {
     const pdfBytes = await doc.save();
     return res.json({ dataUrl: `data:application/pdf;base64,${Buffer.from(pdfBytes).toString('base64')}` });
   } catch (error: any) {
-    return res.status(500).json({ error: error?.message || 'Export PDF failed' });
+    return res.status(500).json({ error: 'Export PDF failed' });
   }
 });
 
@@ -580,73 +688,177 @@ app.post('/api/bead/export/pdf', async (req, res) => {
 // AI 逻辑迁移至后端 (保护 API Key)
 // ==========================================
 
+// ==========================================
+// 用户身份解析（Supabase Token 优先 + 本地体验账户兼容）
+// ==========================================
+const tokenUserCache = new Map<string, { userId: string; expiresAt: number }>();
+
+async function resolveRequestUserId(req: express.Request): Promise<string | null> {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token.length >= 20) {
+      const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
+      const cached = tokenUserCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.userId;
+      }
+      if (supabaseUrl && supabaseAnonKey) {
+        try {
+          const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+            global: { headers: { Authorization: authHeader } },
+          });
+          const { data } = await userClient.auth.getUser();
+          if (data?.user?.id) {
+            tokenUserCache.set(cacheKey, { userId: data.user.id, expiresAt: Date.now() + 60_000 });
+            if (tokenUserCache.size > 500) {
+              const firstKey = tokenUserCache.keys().next().value;
+              if (firstKey) tokenUserCache.delete(firstKey);
+            }
+            return data.user.id;
+          }
+        } catch {
+          // fallback to header user id below
+        }
+      }
+    }
+  }
+
+  const headerUserId = req.headers['x-freeweek-user-id'];
+  if (typeof headerUserId === 'string') {
+    const cleaned = headerUserId.trim();
+    if (/^[a-zA-Z0-9._:@-]{2,80}$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
 // 通用流式 AI 代理：调用上游 LLM 的 stream 模式，转发 SSE 给客户端
-// 通过持续发送数据保持 Vercel 连接存活，突破 10s 超时限制
+// 通过持续发送数据保持 Vercel 连接存活，突破 10s 超时限制，并支持按真实 Token 精准结算积分
 async function streamingAIProxy(
   res: any,
   endpoint: string,
   payload: any,
   apiKey: string,
-  postProcess?: (fullContent: string) => any
+  postProcess?: (fullContent: string) => any,
+  creditCtx?: { reservationId: string; model: string; note: string; inputChars?: number }
 ) {
   // 设置 SSE 头
-  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
-  // 立即推送首个 ping 包，触发中转代理（如 Vercel Edge / Nginx）第一时间接收 200 OK 标头并打开流通道
-  res.write('data: {"type":"ping"}\n\n');
+  const abortController = new AbortController();
+  let closed = false;
+  let finalizedCredit = false;
 
-  // 心跳定时器：每 1 秒发送一次保活 ping，防止 Vercel Edge 中转超时
+  const refundIfPending = () => {
+    if (creditCtx && !finalizedCredit) {
+      finalizedCredit = true;
+      try {
+        creditsService.refund(creditCtx.reservationId);
+      } catch (err) {
+        console.error('[Credits] Refund failed in streamingAIProxy:', err);
+      }
+    }
+  };
+
+  const safeWrite = (chunk: string) => {
+    if (closed || res.writableEnded) return;
+    try { res.write(chunk); } catch (_) { closed = true; }
+  };
+
+  // 立即推送首个 ping 包，触发中转代理第一时间打开流通道
+  safeWrite('data: {"type":"ping"}\n\n');
+
+  // 心跳定时器：每 5 秒发送一次保活 ping
   const heartbeat = setInterval(() => {
-    try { res.write('data: {"type":"ping"}\n\n'); } catch (_) {}
-  }, 1000);
+    safeWrite('data: {"type":"ping"}\n\n');
+  }, 5000);
+
+  const cleanup = () => {
+    closed = true;
+    clearInterval(heartbeat);
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
+    refundIfPending();
+  };
+
+  res.on('close', cleanup);
 
   let fullContent = '';
+  let capturedUsage: TokenUsageInput | null = null;
 
   try {
-    const response = await axios.post(endpoint, { ...payload, stream: true }, {
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-      },
-      responseType: 'stream',
-      timeout: 120000
-    });
+    const response = await axios.post(
+      endpoint,
+      { ...payload, stream: true, stream_options: { include_usage: true } },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`,
+        },
+        responseType: 'stream',
+        timeout: 120000,
+        signal: abortController.signal,
+      }
+    );
 
     await new Promise<void>((resolve, reject) => {
+      let lineBuffer = '';
+      const handleParsedLine = (data: string) => {
+        if (!data || data === '[DONE]') return;
+        try {
+          const parsed = JSON.parse(data);
+          if (parsed.usage && (parsed.usage.total_tokens || parsed.usage.prompt_tokens || parsed.usage.completion_tokens)) {
+            capturedUsage = parsed.usage;
+          }
+          const delta = parsed.choices?.[0]?.delta?.content || '';
+          if (delta) {
+            fullContent += delta;
+            safeWrite(`data: ${JSON.stringify({ type: 'chunk', content: delta })}\n\n`);
+          }
+        } catch (_) {}
+      };
+
       response.data.on('data', (chunk: Buffer) => {
-        const text = chunk.toString();
-        const lines = text.split('\n');
-        for (const line of lines) {
+        if (closed) return;
+        lineBuffer += chunk.toString('utf8');
+        const lines = lineBuffer.split('\n');
+        lineBuffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
           if (line.startsWith('data: ')) {
-            const data = line.slice(6).trim();
-            if (data === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(data);
-              const delta = parsed.choices?.[0]?.delta?.content || '';
-              if (delta) {
-                fullContent += delta;
-                // 转发进度 chunk 给客户端
-                res.write(`data: ${JSON.stringify({ type: 'chunk', content: delta })}\n\n`);
-              }
-            } catch (_) {}
+            handleParsedLine(line.slice(6).trim());
           }
         }
       });
 
-      response.data.on('end', () => resolve());
+      response.data.on('end', () => {
+        if (lineBuffer.trim().startsWith('data: ')) {
+          handleParsedLine(lineBuffer.trim().slice(6).trim());
+        }
+        resolve();
+      });
       response.data.on('error', (err: any) => reject(err));
     });
 
     clearInterval(heartbeat);
+    res.off('close', cleanup);
+    if (closed || res.writableEnded) {
+      refundIfPending();
+      return;
+    }
 
-    // 后处理：解析完整 JSON 并发送最终结果
+    // 后处理：解析完整 JSON 并发送最终结果（支持异步调用高德真实路径规划）
     let result: any;
     if (postProcess) {
-      result = postProcess(fullContent);
+      result = await postProcess(fullContent);
     } else {
       const jsonMatch = fullContent.match(/({[\s\S]*})/);
       if (jsonMatch) {
@@ -656,43 +868,40 @@ async function streamingAIProxy(
       }
     }
 
-    res.write(`data: ${JSON.stringify({ type: 'result', data: result })}\n\n`);
-    res.write('data: [DONE]\n\n');
+    if (creditCtx && !finalizedCredit) {
+      finalizedCredit = true;
+      const settled = creditsService.settle(creditCtx.reservationId, {
+        usage: capturedUsage,
+        model: creditCtx.model,
+        fallbackChars: (creditCtx.inputChars || 0) + fullContent.length,
+        note: creditCtx.note,
+      });
+      if (settled) {
+        safeWrite(`data: ${JSON.stringify({ type: 'credits', data: settled })}\n\n`);
+      }
+    }
+
+    safeWrite(`data: ${JSON.stringify({ type: 'result', data: result })}\n\n`);
+    safeWrite('data: [DONE]\n\n');
     res.end();
   } catch (error: any) {
     clearInterval(heartbeat);
-    console.error('Streaming AI proxy error:', error.message);
+    res.off('close', cleanup);
+    refundIfPending();
+    if (closed || abortController.signal.aborted) return;
+
+    console.error('Streaming AI proxy error:', error?.message || error);
     try {
-      res.write(`data: ${JSON.stringify({ type: 'error', message: error.message || 'AI 调用失败' })}\n\n`);
-      res.end();
+      safeWrite(`data: ${JSON.stringify({ type: 'error', message: 'AI 调用失败，请稍后重试' })}\n\n`);
+      if (!res.writableEnded) res.end();
     } catch (_) {
       if (!res.headersSent) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'AI 调用失败，请稍后重试' });
       }
     }
   }
 }
 
-
-const getAIConfig = () => {
-  const qwenApiKey = process.env.QWEN_API_KEY;
-  if (qwenApiKey && qwenApiKey !== 'YOUR_QWEN_API_KEY_HERE' && qwenApiKey.trim() !== '') {
-    return {
-      apiKey: qwenApiKey.trim(),
-      baseUrl: (process.env.QWEN_BASE_URL || 'https://api-inference.modelscope.cn/v1').trim(),
-      modelId: (process.env.QWEN_MODEL || 'Qwen/Qwen3.5-35B-A3B').trim(),
-      isQwen: true
-    };
-  }
-
-  // Fallback to Doubao
-  return {
-    apiKey: (process.env.DOUBAO_API_KEY || process.env.VITE_DOUBAO_API_KEY || '').trim(),
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: (process.env.DOUBAO_MODEL_ID || process.env.VITE_DOUBAO_MODEL_ID || '').trim(),
-    isQwen: false
-  };
-};
 
 const buildSystemPrompt = (method: string) => {
   const isBazi = method === 'bazi';
@@ -713,6 +922,7 @@ const buildSystemPrompt = (method: string) => {
 };
 
 app.post('/api/ai/reading', async (req, res) => {
+  let reservationId: string | null = null;
   try {
     const { mood, pois, method, baziInfo, timeContext, card } = req.body;
     const { apiKey, baseUrl, modelId } = getAIConfig();
@@ -721,28 +931,59 @@ app.post('/api/ai/reading', async (req, res) => {
       return res.status(500).json({ error: 'Backend AI not configured' });
     }
 
+    const userId = await resolveRequestUserId(req);
+    if (userId) {
+      try {
+        const reserved = creditsService.reserve(userId, {
+          amountUnits: RESERVE_READING_UNITS,
+          kind: 'ai_reading',
+          label: 'AI 占卜判词',
+        });
+        reservationId = reserved.id;
+      } catch (e: any) {
+        if (e instanceof CreditHttpError) {
+          return res.status(e.status).json({ error: e.message, code: e.code });
+        }
+        throw e;
+      }
+    }
+
     const endpoint = `${baseUrl}/chat/completions`;
-    const payload = {
-      model: modelId,
-      messages: [
-        { role: 'system', content: buildSystemPrompt(method) },
-        { 
-          role: 'user', 
-          content: `【当前环境】${timeContext}
+    const userContent = `【当前环境】${timeContext}
 【用户倾向】${JSON.stringify(mood)}
 【占卜方式】${method}
 ${card ? `【抽中塔罗牌】${card.name} (${card.emoji}) - 含义: ${card.meaning}` : ''}
 ${baziInfo ? `【八字信息】${JSON.stringify(baziInfo)}` : ''}
 【候选商户】：${JSON.stringify(pois.slice(0, 10))}
-请返回 JSON 占卜结果。` 
-        },
+请返回 JSON 占卜结果。`;
+    const sysContent = buildSystemPrompt(method);
+    const payload = {
+      model: modelId,
+      messages: [
+        { role: 'system', content: sysContent },
+        { role: 'user', content: userContent },
       ],
       temperature: 0.8,
       max_tokens: 500
     };
 
-    await streamingAIProxy(res, endpoint, payload, apiKey);
+    await streamingAIProxy(
+      res,
+      endpoint,
+      payload,
+      apiKey,
+      undefined,
+      reservationId
+        ? {
+            reservationId,
+            model: modelId,
+            note: 'AI 占卜判词',
+            inputChars: sysContent.length + userContent.length,
+          }
+        : undefined
+    );
   } catch (error: any) {
+    if (reservationId) creditsService.refund(reservationId);
     console.error('AI Proxy Error:', error.message);
     if (!res.headersSent) {
       res.status(500).json({ error: 'AI processing failed' });
@@ -770,20 +1011,19 @@ app.post('/api/auth/signup', async (req, res) => {
     if (error) {
       const isNetworkError = error?.name === 'AuthRetryableFetchError' || /fetch failed|ECONNRESET|network|timeout/i.test(error?.message || '');
       if (isNetworkError) {
-        console.warn('Supabase network unreachable from China server, using fallback local session for signup');
-        const userId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        return res.json({
-          user: { id: userId, email },
-          session: {
-            access_token: `local_token_${userId}`,
-            refresh_token: `local_refresh_${userId}`,
-            user: { id: userId, email }
-          }
-        });
+        console.warn('Supabase network unreachable during signup');
+        return res.status(503).json({ error: '云端认证服务暂时不可达，请稍后重试或使用本地模式' });
       }
-      return res.status(error.status || 400).json(error);
+      return res.status(error.status || 400).json({ error: error.message || '注册失败' });
     }
     
+    if (data?.user?.id) {
+      try {
+        creditsService.ensureWelcomeWallet(data.user.id);
+      } catch (e) {
+        console.warn('[Credits] Failed to pre-init welcome wallet on signup:', e);
+      }
+    }
     res.json(data);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -807,20 +1047,19 @@ app.post('/api/auth/signin', async (req, res) => {
     if (error) {
       const isNetworkError = error?.name === 'AuthRetryableFetchError' || /fetch failed|ECONNRESET|network|timeout/i.test(error?.message || '');
       if (isNetworkError) {
-        console.warn('Supabase network unreachable from China server, using fallback local session for signin');
-        const userId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        return res.json({
-          user: { id: userId, email },
-          session: {
-            access_token: `local_token_${userId}`,
-            refresh_token: `local_refresh_${userId}`,
-            user: { id: userId, email }
-          }
-        });
+        console.warn('Supabase network unreachable during signin');
+        return res.status(503).json({ error: '云端认证服务暂时不可达，请稍后重试或使用本地模式' });
       }
-      return res.status(error.status || 400).json(error);
+      return res.status(error.status || 400).json({ error: error.message || '登录失败' });
     }
     
+    if (data?.user?.id) {
+      try {
+        creditsService.ensureWelcomeWallet(data.user.id);
+      } catch (e) {
+        console.warn('[Credits] Failed to pre-init welcome wallet on signup:', e);
+      }
+    }
     res.json(data);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -895,11 +1134,26 @@ app.post('/api/stamps', async (req, res) => {
 app.post('/api/auth/session', async (req, res) => {
   try {
     const { access_token, refresh_token } = req.body;
-    const { data, error } = await supabase.auth.setSession({ access_token, refresh_token });
-    if (error) return res.status(error.status || 400).json(error);
+    if (!access_token || !refresh_token) {
+      return res.status(400).json({ error: 'Missing session tokens' });
+    }
+    // 按请求独立创建客户端，避免修改全局单例造成并发串号
+    const requestClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+    const { data, error } = await requestClient.auth.setSession({ access_token, refresh_token });
+    if (error) return res.status(error.status || 400).json({ error: error.message || '会话无效' });
+    if (data?.user?.id) {
+      try {
+        creditsService.ensureWelcomeWallet(data.user.id);
+      } catch (e) {
+        console.warn('[Credits] Failed to pre-init welcome wallet on signup:', e);
+      }
+    }
     res.json(data);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('Session verify error:', error);
+    res.status(500).json({ error: '会话校验失败' });
   }
 });
 
@@ -1030,26 +1284,59 @@ app.post('/api/agent/plan', async (req, res) => {
 
     if (apiKey && modelId) {
       try {
-        const systemPrompt = `你是一个融合了东方命理学（生辰八字）与西方神秘学（塔罗占卜）的“时空命运规划御史” (Chrono-Destiny Plan Agent)。
-你的任务是为结界中的所有成员，在候选商户 POI 中，规划一条长约 ${timeBudget} 小时的周末出行轨迹，并完成各自的命运解读。 用户本次明确表达的核心出行愿望是：“${tripWish || '希望获得一条适合当下状态的玄学行程'}”。该愿望必须优先影响地点筛选、节奏、活动类型与玄学解释。出行的第一个活动必须从 ${startTime} 开始（日期为 ${startDate || '今天'}），后续活动的 timeSlot 依次顺延。你必须根据成员的具体八字、喜用五行、塔罗运势、当前情绪倾向、以及他们键入的【心里话/天命出游意向】，进行极具“绝对说服力”和“深厚宿命感”的量身定制分析，严禁空洞笼统的套话！
+        const systemPrompt = `你是「玄途 Agent」——全网唯一的「跨信仰群体决策调解官（赛博和事佬）」。
+你的核心使命是：调和一家人或一群朋友中**截然不同的决策信仰**（东方八字黄历、西方塔罗情绪、MBTI 性格节奏、唯物科学数据），在候选商户 POI 中规划一条约 ${timeBudget} 小时、让每个人都心服口服的周末出行轨迹，并采用「一程多译」为每位成员撰写用 TA 相信的语言体系写成的专属说服卡！
 
-【编织分析的硬性准则】：
-1. 【命运交织综述 (divinationSynthesis)】：撰写一段 100-150 字的极具玄学意境和文学美感的联合解盘词。深度分析成员们的五行气场（如金木相克、水火既济）与心理倾向是如何在今日的特定时空交汇的，解释他们一同出行的“宿命契机”。
-2. 【行进图谱命运分析 (mysticReasoning)】：为行程中的每个 POI 撰写一段 60-90 字的深度时空共鸣解析。不能使用笼统的一句话，必须结合这一商户的地理属性（如靠近湖泊补水、高山补木）、商户品类（如静心书店、热闹密室）以及它如何调和、温养结界内成员当前的本命能量，给出富有哲学哲理的理由。
-3. 【成员专属解盘词 (readingText)】：为每个成员撰写一段 100-150 字极其精准的专属解盘分析：
-   - 八字成员：必须展示对其“干支排盘”和“喜用神”的专业剖析，并紧密结合其【心里话/出行契机意向】（例如：若用户心里话是“想带爸爸去安静的温泉”，必须剖析这如何契合其孝道、水系温润命局等），指出今日行程对他们这趟出游愿望在运势上的神奇护持作用。
-   - 塔罗成员：剖析其抽中的塔罗牌画面意象，将其与该成员当前的【心里话/出游愿望】及【情绪倾向】（如疲惫、无聊）产生宿命级共鸣，指引其在今日旅程中如何与自我达成和解，达成改运。
+用户本次明确表达的核心出行愿望是：“${tripWish || '希望调和大家的偏好，生成一条舒适不踩雷的出游路线'}”。
+第一个活动必须从 ${startTime} 开始（日期为 ${startDate || '今天'}），后续活动的 timeSlot 依次顺延。
 
-请必须按照以下 JSON 格式返回，绝对不要包含任何 markdown 标记（如 \`\`\`json）、多余解释或属性外文本，必须是纯粹的可解析 JSON：
+【四大信仰与实时天气调和准则】：
+1. **东方八字 (bazi)**：结合干支排盘与喜用五行，强调吉时出发、方位地利与顺势舒心，避免冲克劳累。
+2. **塔罗能量 (tarot)**：结合抽中牌面与当下情绪，强调氛围美学、情绪补能与疗愈松弛感。
+3. **MBTI 节奏 (mbti)**：结合 16 型人格与社交电量（I/E 控制人群密度，J/P 控制排期与留白比例）。
+4. **唯物科学 (rational)**：绝不说玄学套话！只讲高德车程、评分口碑、人均预算、天气实况、免排队与动线效率。
+5. **实时天气硬约束**：必须严格参考用户消息中提供的【实时天气实测】。若出行日有雨雪、高降水概率或低温大风，严禁安排纯露天爬山/长距离徒步，必须优先选择室内茶舍、书店、展馆或带顶棚/温泉点位，并在说服卡中自然给出避雨/穿衣考量。
+
+【硬性输出要求】：
+1. \`harmonyScore\`：0-100 整数，表示本次跨信仰调和契合度（通常 82-98）。
+2. \`conflictResolutions\`：1-3 条真实化解的成员冲突（指出谁和谁的理念冲突，以及玄途如何折中解决）。
+3. \`persuasionCards\`：必须为每位成员生成 1 张「一程多译专属说服卡」，用该成员对应信仰的语境说服 TA 同意这条同一行程！
+4. \`compromiseAward\`：识别本趟为了大局迁就最多的 1 位成员，颁发趣味「同行功德补偿券」。
+
+请严格按照以下 JSON 格式返回，禁止包含任何 markdown 代码块或多余文本：
 {
-  "divinationSynthesis": "命运交织深度综述，剖析结界气场与出行宿命（中文，100-150字）",
+  "divinationSynthesis": "跨信仰群体调和综述（中文，90-140字，自然衔接所有成员的不同体系）",
+  "harmonyScore": 92,
+  "conflictResolutions": [
+    {
+      "conflictPair": "例如：大雷(八字) vs 阿强(唯物科学)",
+      "conflictDetail": "具体冲突点（25字内）",
+      "compromisePlan": "玄途给出的折中调和解（40字内）"
+    }
+  ],
+  "compromiseAward": {
+    "memberName": "本趟迁就最多的成员名",
+    "reason": "迁就原因（30字内）",
+    "rewardTitle": "趣味特权名称，如：今日下午茶免单决定权"
+  },
+  "persuasionCards": [
+    {
+      "memberId": "成员ID",
+      "memberName": "成员姓名",
+      "beliefSystem": "bazi" | "tarot" | "mbti" | "rational",
+      "headline": "符合该体系风格的卡片标题（10字内）",
+      "persuasionCopy": "用该成员相信的语言体系写的专属说服正文（70-110字）",
+      "wechatShareText": "可直接发微信群/私聊的自然口语短句（45字内）",
+      "keyHook": "一句话戳中该信仰的核心亮点（20字内）"
+    }
+  ],
   "itinerary": [
     {
-      "id": "活动1的唯一ID",
+      "id": "活动唯一ID",
       "poiId": "对应的候选商户ID",
       "timeSlot": "例如 14:00 - 15:30",
-      "activityName": "命定开运名称，如 坎水涤尘 等富有玄学像素风的名字，限8字",
-      "mysticReasoning": "深度命运分析：详述此商户的磁场、五行地利与结界气场的宿命共鸣，限60-90字！",
+      "activityName": "雅致活动名称，限8字",
+      "mysticReasoning": "结合地点属性与群体跨信仰调和理由，限60-90字",
       "suggestedBooking": {
         "type": "didi" | "coupon" | "ticket" | "none",
         "name": "预订建议名称，限10字",
@@ -1059,9 +1346,9 @@ app.post('/api/agent/plan', async (req, res) => {
   ],
   "individualReadings": [
     {
-      "memberId": "成员的ID",
-      "readingText": "专属深度解盘词。深度解构八字干支五行与心里话诉求的奇妙和解，或是塔罗牌面与情绪心里话的宿命共鸣，限100-150字！",
-      "tarotCardName": "如果是塔罗，返回抽中的塔罗牌英文名（如 The Sun），否则不填",
+      "memberId": "成员ID",
+      "readingText": "成员专属视角解读（90-130字，严格匹配该成员的八字/塔罗/MBTI/唯物科学风格）",
+      "tarotCardName": "如果是塔罗，返回抽中的塔罗牌英文名，否则不填",
       "tarotCardEmoji": "如果是塔罗，返回对应的 emoji，否则不填"
     }
   ]
@@ -1079,6 +1366,15 @@ app.post('/api/agent/plan', async (req, res) => {
 - 混沌天命数：${randomSeed}
 （🚨极其重要：每次召唤的“时空元气数”都在发生偏转！你必须以这一玄学动能为开运基调，打破陈规，结合这些随机玄学参数，每次都编织出全新的、风格迥异的出游轨迹，撰写视角独特、绝不重复的命运解盘词！）`;
 
+        const inferredCity =
+          (typeof req.body.city === 'string' && req.body.city.trim()) ||
+          processedMembers.find((m: any) => m?.baziInfo?.birthPlace)?.baziInfo?.birthPlace ||
+          '杭州';
+        const realtimeWeather = await getRealtimeWeather(inferredCity, typeof startDate === 'string' ? startDate : undefined);
+        const weatherSection = realtimeWeather
+          ? `\n【实时天气实测（${realtimeWeather.source}）】：\n- ${realtimeWeather.summary}\n- 天气调和建议：${realtimeWeather.advice}\n`
+          : '';
+
         const endpoint = `${baseUrl}/chat/completions`;
         const payload = {
           model: modelId,
@@ -1091,7 +1387,7 @@ ${JSON.stringify(processedMembers, null, 2)}
 
 【本次出行愿望】：
 ${tripWish || '未填写，由 Agent 根据成员状态生成'}
-
+${weatherSection}
 【候选商户】：
 ${JSON.stringify(candidatePois, null, 2)}
 
@@ -1100,11 +1396,12 @@ ${cosmicContext}
 请对上述成员与商户进行命轨编织，合理利用时间预算（${timeBudget} 小时），返回纯 JSON。`
             }
           ],
-          temperature: 0.85, // 提高温度以赋予大模型灵感，确保结果充满随机多样性与玄学奇遇
-          max_tokens: 1500
+          temperature: 0.7,
+          max_tokens: 4096,
+          response_format: { type: 'json_object' }
         };
 
-        const postProcess = (fullContent: string) => {
+        const postProcess = async (fullContent: string) => {
           let planData: any = null;
           const jsonMatch = fullContent.match(/({[\s\S]*})/);
           if (jsonMatch) {
@@ -1187,9 +1484,12 @@ ${cosmicContext}
             if (i > 0 && lastEnd !== -1 && lastPoi) {
               const prevLoc = lastPoi.location || [120.15, 30.25];
               const currLoc = event.poi.location || [120.15, 30.25];
-              const travel = estimateTravel(prevLoc, currLoc);
+              const travel = await getAmapRouteTravel(prevLoc, currLoc);
               const T = travel.durationMinutes;
-              const distKm = (travel.distanceMeters / 1000).toFixed(1);
+              const distText = travel.distanceMeters >= 1000
+                ? `${(travel.distanceMeters / 1000).toFixed(1)}km`
+                : `${travel.distanceMeters}m`;
+              const sourceLabel = travel.source === 'amap-mcp' ? '高德实测' : '路线预估';
 
               const earliestStart = lastEnd + T;
               let transitStart = lastEnd;
@@ -1211,12 +1511,12 @@ ${cosmicContext}
                   type: '交通出行;时空流转',
                   rating: 5.0,
                   distance: travel.distanceMeters,
-                  address: `以【${travel.modeZh}】方式行驶 ${distKm}km`,
+                  address: `${sourceLabel}${travel.modeZh} ${distText} · 约 ${T} 分钟`,
                   location: prevLoc
                 },
                 timeSlot: `${formatTime(transitStart)} - ${formatTime(transitEnd)}`,
-                activityName: '🚲 时空流转：前往下一站点',
-                mysticReasoning: `结界伙伴在此凝聚星轨，以【${travel.modeZh}】方式跨越 ${distKm} 公里前往下一站，预计耗时 ${T} 分钟。`,
+                activityName: `${travel.mode === 'walking' ? '🚶' : '🚗'} ${travel.modeZh}约 ${T} 分钟 · ${distText}`,
+                mysticReasoning: `${sourceLabel}：从「${lastPoi.name}」前往「${event.poi.name}」，${travel.modeZh}距离 ${distText}，预计耗时 ${T} 分钟，已自动顺延下一站时间。`,
                 bookingStatus: undefined
               });
             } else if (i === 0) {
@@ -1235,6 +1535,11 @@ ${cosmicContext}
             members: processedMembers,
             timeBudget,
             divinationSynthesis: planData.divinationSynthesis,
+            harmonyScore: typeof planData.harmonyScore === 'number' ? Math.max(60, Math.min(99, Math.round(planData.harmonyScore))) : 91,
+            conflictResolutions: Array.isArray(planData.conflictResolutions) ? planData.conflictResolutions : [],
+            persuasionCards: Array.isArray(planData.persuasionCards) ? planData.persuasionCards : [],
+            compromiseAward: planData.compromiseAward || undefined,
+            weatherInfo: realtimeWeather || undefined,
             itinerary: resolvedItinerary,
             individualReadings: planData.individualReadings.map((reading: any) => {
               const member = processedMembers.find((m: any) => m.id === reading.memberId);
@@ -1275,7 +1580,47 @@ ${cosmicContext}
           };
         };
 
-        await streamingAIProxy(res, endpoint, payload, apiKey, postProcess);
+        // 预冻结行程规划积分（80.00 积分门槛，按真实 Token 多退少补，失败全额退还）
+        const planCityLabel = String(req.body?.city || req.body?.destination || '同城').slice(0, 20);
+        let planReservationId: string | null = null;
+        const planUserId = await resolveRequestUserId(req);
+        if (planUserId) {
+          try {
+            const reserved = creditsService.reserve(planUserId, {
+              amountUnits: RESERVE_PLAN_UNITS,
+              kind: 'ai_plan',
+              label: `AI 行程规划（${planCityLabel}）`,
+            });
+            planReservationId = reserved.id;
+          } catch (e: any) {
+            if (e instanceof CreditHttpError) {
+              return res.status(e.status).json({ error: e.message, code: e.code });
+            }
+            throw e;
+          }
+        }
+
+        const inputChars = JSON.stringify(payload.messages || []).length;
+        try {
+          await streamingAIProxy(
+            res,
+            endpoint,
+            payload,
+            apiKey,
+            postProcess,
+            planReservationId
+              ? {
+                  reservationId: planReservationId,
+                  model: modelId,
+                  note: `AI 行程规划（${planCityLabel}）`,
+                  inputChars,
+                }
+              : undefined
+          );
+        } catch (proxyErr) {
+          if (planReservationId) creditsService.refund(planReservationId);
+          throw proxyErr;
+        }
       } catch (err: any) {
         console.error('Qwen Agent plan API call failed:', err);
         if (!res.headersSent) {
@@ -1539,11 +1884,7 @@ async function runPtPassport(args: string[]): Promise<string> {
 }
 
 app.post('/api/agent/venue/init', (req, res) => {
-  res.json({
-    ok: true,
-    scripts_dir: path.join(VENUE_SKILL_DIR, 'scripts'),
-    skill_dir: VENUE_SKILL_DIR
-  });
+  res.json({ ok: true });
 });
 
 app.post('/api/agent/venue/status', async (req, res) => {
@@ -1599,8 +1940,9 @@ app.post('/api/agent/venue/bind', async (req, res) => {
       return res.status(400).json({ error: 'Missing token or codeWord' });
     }
 
-    // 支持测试/评估环境下的 Mock 绕过
-    const isMock = codeWord === '123456' || codeWord.toLowerCase() === 'test' || codeWord.includes('美团') || codeWord === 'HACKATHON';
+    // 仅在显式开启测试开关时允许 Mock 绕过，避免生产环境后门
+    const allowMock = process.env.ALLOW_MOCK_VENUE === 'true' || process.env.NODE_ENV === 'test';
+    const isMock = allowMock && (codeWord === '123456' || codeWord.toLowerCase() === 'test' || codeWord === 'HACKATHON');
     if (isMock) {
       const mockLinks = [
         { tenantName: '外卖相关', link: 'http://dpurl.cn/KFQtSsXa' },
@@ -1674,29 +2016,301 @@ app.post('/api/agent/venue/clear-device-token', async (req, res) => {
 
 // AI 探路祭司自然语言对话交互接口
 app.post('/api/agent/chat', async (req, res) => {
+  let chatReservationId: string | null = null;
   try {
     const {
       messages = [], luckyElement = '金', city = '杭州',
       username = '探索者', venueLinks = [], boundMembers = []
     } = req.body;
 
-    await streamGraphToSSE(res, chatGraph, {
-      messages,
-      username,
-      city,
-      luckyElement,
-      venueLinks,
-      boundMembers,
-      intent: "chat",
-      ticketData: "",
-      ticketParams: { city, query: "" },
-      reply: ""
+    // 预冻结对话积分（45.00 积分门槛，按真实 Token 多退少补，失败全额退还）
+    const chatUserId = await resolveRequestUserId(req);
+    if (chatUserId) {
+      try {
+        const reserved = creditsService.reserve(chatUserId, {
+          amountUnits: RESERVE_CHAT_UNITS,
+          kind: 'ai_chat',
+          label: 'AI 时空对话',
+        });
+        chatReservationId = reserved.id;
+      } catch (e: any) {
+        if (e instanceof CreditHttpError) {
+          return res.status(e.status).json({ error: e.message, code: e.code });
+        }
+        throw e;
+      }
+    }
+
+    // 防止提示词注入：仅保留合法角色并限制长度与条数；安全校验多模态图片字段（仅保留最近 3 条含图消息避免上下文膨胀）
+    const rawSafeMessages = Array.isArray(messages)
+      ? messages
+          .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || typeof m.imageDataUrl === 'string'))
+          .slice(-20)
+      : [];
+    const safeMessages = rawSafeMessages.map((m: any, idx: number) => {
+      const isRecent = idx >= rawSafeMessages.length - 3;
+      const validImage =
+        isRecent &&
+        m.role === 'user' &&
+        typeof m.imageDataUrl === 'string' &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(m.imageDataUrl) &&
+        m.imageDataUrl.length <= 2_500_000
+          ? m.imageDataUrl
+          : undefined;
+      return {
+        role: m.role as 'user' | 'assistant',
+        content: typeof m.content === 'string' ? m.content.slice(0, 2000) : '',
+        ...(validImage ? { imageDataUrl: validImage } : {})
+      };
     });
+
+    // 限制外链域名白名单，防止钓鱼链接注入 Prompt
+    const safeVenueLinks = Array.isArray(venueLinks)
+      ? venueLinks
+          .filter((v: any) => v && typeof v.link === 'string' && /^https?:\/\/([a-z0-9-]+\.)?(dpurl\.cn|meituan\.com|dianping\.com)\//i.test(v.link))
+          .slice(0, 20)
+      : [];
+
+    const safeBoundMembers = Array.isArray(boundMembers) ? boundMembers.slice(0, 10) : [];
+    const chatModelId = getAIConfig('chat').modelId || 'DeepSeek-V4.1-flash';
+    const inputChars = safeMessages.reduce((acc: number, m: any) => acc + (m.content?.length || 0) + (m.imageDataUrl ? 600 : 0), 0);
+
+    // 读取该用户的跨会话长期记忆注入本次对话；并异步从最新发言提炼新记忆（不阻塞主响应）
+    const userMemories = chatUserId
+      ? chatMemoryService.listMemories(chatUserId).map((m) => m.content)
+      : [];
+    const latestUserContent = [...safeMessages].reverse().find((m) => m.role === 'user')?.content || '';
+    if (chatUserId && latestUserContent) {
+      void chatMemoryService.extractAndSaveMemoriesAsync(chatUserId, latestUserContent);
+    }
+
+    await streamGraphToSSE(
+      res,
+      chatGraph,
+      {
+        messages: safeMessages,
+        username: typeof username === 'string' ? username.slice(0, 40) : '探索者',
+        city: typeof city === 'string' ? city.slice(0, 30) : '杭州',
+        luckyElement: typeof luckyElement === 'string' ? luckyElement.slice(0, 10) : '金',
+        venueLinks: safeVenueLinks,
+        boundMembers: safeBoundMembers,
+        userMemories,
+        intent: "chat",
+        ticketData: "",
+        ticketParams: { city: typeof city === 'string' ? city.slice(0, 30) : '杭州', query: "" },
+        reply: ""
+      },
+      chatReservationId
+        ? {
+            reservationId: chatReservationId,
+            model: chatModelId,
+            note: 'AI 时空对话',
+            inputChars,
+          }
+        : undefined
+    );
   } catch (error: any) {
+    if (chatReservationId) creditsService.refund(chatReservationId);
     console.error('Chat API handler error:', error);
     if (!res.headersSent) {
-      res.status(500).json({ error: error.message || '内部服务异常' });
+      res.status(500).json({ error: '内部服务异常' });
     }
+  }
+});
+
+// ==========================================
+// AI 积分体系 API（完全对齐 100 token = 1.00 积分）
+// ==========================================
+app.get('/api/credits/wallet', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) {
+      return res.status(401).json({ error: '请先登录后查看积分余额' });
+    }
+    res.json(creditsService.getWallet(userId));
+  } catch (error: any) {
+    const status = error instanceof CreditHttpError ? error.status : 500;
+    res.status(status).json({ error: error.message || '读取积分钱包失败' });
+  }
+});
+
+app.post('/api/credits/checkin', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) {
+      return res.status(401).json({ error: '请先登录后领取每日签到积分' });
+    }
+    res.json(creditsService.checkin(userId));
+  } catch (error: any) {
+    const status = error instanceof CreditHttpError ? error.status : 500;
+    res.status(status).json({ error: error.message || '签到失败' });
+  }
+});
+
+app.post('/api/credits/redeem', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) {
+      return res.status(401).json({ error: '请先登录后兑换积分' });
+    }
+    res.json(creditsService.redeem(userId, req.body?.code));
+  } catch (error: any) {
+    const status = error instanceof CreditHttpError ? error.status : 500;
+    res.status(status).json({ error: error.message || '兑换失败' });
+  }
+});
+
+// ==========================================
+// 历史会话抽屉 & 跨会话长期记忆 API
+// ==========================================
+app.get('/api/chat/sessions', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    res.json({ sessions: chatMemoryService.listSessions(userId, q) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '获取历史会话失败' });
+  }
+});
+
+app.get('/api/chat/sessions/:id', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const session = chatMemoryService.getSession(userId, req.params.id);
+    if (!session) return res.status(404).json({ error: '会话不存在' });
+    res.json(session);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '读取会话详情失败' });
+  }
+});
+
+app.post('/api/chat/sessions', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const { id, title, city, messages = [] } = req.body || {};
+    const saved = chatMemoryService.upsertSession(userId, { id, title, city, messages });
+    res.json(saved);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '保存会话失败' });
+  }
+});
+
+app.patch('/api/chat/sessions/:id', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const updated = chatMemoryService.updateSessionMeta(userId, req.params.id, {
+      title: req.body?.title,
+      pinned: req.body?.pinned,
+    });
+    if (!updated) return res.status(404).json({ error: '会话不存在' });
+    res.json(updated);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '更新会话失败' });
+  }
+});
+
+app.delete('/api/chat/sessions/:id', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const deleted = chatMemoryService.deleteSession(userId, req.params.id);
+    res.json({ deleted });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '删除会话失败' });
+  }
+});
+
+app.get('/api/chat/memories', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    res.json({ memories: chatMemoryService.listMemories(userId) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '获取长期记忆失败' });
+  }
+});
+
+app.post('/api/chat/memories', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const item = chatMemoryService.addMemory(userId, String(req.body?.content || ''), String(req.body?.category || 'preference'));
+    if (!item) return res.status(400).json({ error: '记忆内容过短' });
+    res.json(item);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '添加记忆失败' });
+  }
+});
+
+app.delete('/api/chat/memories/:id', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const deleted = chatMemoryService.deleteMemory(userId, req.params.id);
+    res.json({ deleted });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '删除记忆失败' });
+  }
+});
+
+// ==========================================
+// 用户档案同步 & 旅伴精确查找 API（支持星途ID / 邮箱 / 手机号）
+// ==========================================
+app.get('/api/users/me', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    res.json(userProfileService.getOwnProfile(userId));
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '获取用户档案失败' });
+  }
+});
+
+app.post('/api/users/profile', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const {
+      username, email, phone, avatar, beliefSystem,
+      homeCity, baziInfo, mbtiType, rationalPriority, discoverable
+    } = req.body || {};
+    const saved = userProfileService.upsertProfile(userId, {
+      username,
+      email,
+      phone,
+      avatar,
+      beliefSystem,
+      homeCity,
+      baziInfo,
+      mbtiType,
+      rationalPriority,
+      discoverable,
+    });
+    res.json(saved);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '同步用户档案失败' });
+  }
+});
+
+app.get('/api/users/lookup', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录后查找旅伴' });
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 4) {
+      return res.status(400).json({ error: '请输入完整的星途 ID（如 XT-123456）、邮箱或手机号' });
+    }
+    const found = userProfileService.lookupExact(q, userId);
+    if (!found) {
+      return res.status(404).json({ error: '未找到匹配的已注册用户，请核对星途 ID / 邮箱 / 手机号（或对方关闭了被搜索开关）' });
+    }
+    res.json({ user: found });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || '查找用户失败' });
   }
 });
 
@@ -1705,18 +2319,18 @@ app.post('/api/agent/feedback', async (req, res) => {
     const { feedbackType, query = '', reply = '' } = req.body;
     console.log(`[AI PM Alignment Data Loop] Received positive feedback: type=${feedbackType}`);
     
-    // 写入日志文件以作为大模型微调 SFT 的优质数据集来源
-    const dataDir = path.join(process.cwd(), 'server', 'data');
+    // 使用基于 __dirname 的路径，避免不同 cwd 下多出一层 server/server/data
+    const dataDir = path.resolve(__dirname, '..', 'data');
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
     const logPath = path.join(dataDir, 'alignment_data.jsonl');
     const entry = JSON.stringify({
       timestamp: new Date().toISOString(),
-      feedbackType,
+      feedbackType: typeof feedbackType === 'string' ? feedbackType.slice(0, 40) : 'unknown',
       messages: [
-        { role: 'user', content: query },
-        { role: 'assistant', content: reply }
+        { role: 'user', content: String(query).slice(0, 2000) },
+        { role: 'assistant', content: String(reply).slice(0, 4000) }
       ]
     });
     fs.appendFileSync(logPath, entry + '\n', 'utf-8');
@@ -1724,20 +2338,23 @@ app.post('/api/agent/feedback', async (req, res) => {
     res.json({ success: true, message: 'Alignment feedback securely logged for AIGC data loop' });
   } catch (error: any) {
     console.error('Feedback logging failed:', error.message);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: '反馈记录失败' });
   }
 });
 
-app.get('/api/test-env', (req, res) => {
-  res.json({
-    TEMP: process.env.TEMP,
-    TMP: process.env.TMP,
-    USERPROFILE: process.env.USERPROFILE,
-    HOMEPATH: process.env.HOMEPATH,
-    APPDATA: process.env.APPDATA,
-    LOCALAPPDATA: process.env.LOCALAPPDATA,
-    osTmpdir: os.tmpdir()
-  });
+// MCP 与实时天气状态探测接口
+app.get('/api/tools/mcp-status', (_req, res) => {
+  res.json(getMcpIntegrationStatus());
+});
+
+app.get('/api/tools/weather', async (req, res) => {
+  const city = typeof req.query.city === 'string' && req.query.city.trim() ? req.query.city.trim() : '杭州';
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
+    ? req.query.date.trim()
+    : undefined;
+  const weather = await getRealtimeWeather(city, date);
+  if (!weather) return res.status(503).json({ error: '实时天气暂不可用' });
+  res.json(weather);
 });
 
 // 基础路由
@@ -1748,12 +2365,21 @@ app.get('/api/health', (req, res) => {
 // 导出 app 供 Vercel 使用
 export default app;
 
-// 仅在非 Vercel 环境下启动服务器（例如本地开发或 Railway 部署）
+// 仅在非 Vercel 环境下启动服务器（例如本地开发或独立部署）
 if (!process.env.VERCEL) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`
     👾 Pixel Life Chronicles Backend
     🚀 Server running on http://localhost:${PORT}
     `);
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Process] Unhandled Rejection:', reason);
+  });
+
+  process.on('SIGTERM', () => {
+    console.log('[Process] SIGTERM received, shutting down gracefully...');
+    server.close(() => process.exit(0));
   });
 }

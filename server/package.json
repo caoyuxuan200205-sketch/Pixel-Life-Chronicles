@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "eval:golden": "tsx src/evalGolden.ts"
   },
   "dependencies": {
     "@langchain/core": "^1.1.48",
@@ -16,10 +17,13 @@
     "@langchain/langgraph-sdk": "1.0.3",
     "@langchain/openai": "^1.4.7",
     "@meituan-travel/travel-cli": "1.0.16",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@mtuser/pt-passport": "file:skills/meituan-venue-guide/scripts/mtuser-pt-passport-0.1.4.tgz",
     "@supabase/supabase-js": "^2.105.4",
+    "12306-mcp": "^0.3.10",
     "axios": "^1.6.8",
     "cors": "^2.8.5",
+    "date-fns": "^4.4.0",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "pdf-lib": "^1.17.1",

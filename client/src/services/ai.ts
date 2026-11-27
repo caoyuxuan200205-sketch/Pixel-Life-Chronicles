@@ -49,36 +49,11 @@ export interface AIReadingResult {
 }
 
 // ==========================================
-// 豆包 API 配置
+// 后端 API 配置
 // ==========================================
 // 在 Vercel 部署时，请在环境变量中设置 VITE_BACKEND_URL 为您的后端地址
-// 如果不设置，默认回退到本地开发地址
+// 如果不设置，默认回退到同域相对路径
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
-
-const DOUBAO_CONFIG = {
-  endpoint: 'https://ark.cn-beijing.volces.com/api/v3/chat/completions',
-  apiKey: import.meta.env.VITE_DOUBAO_API_KEY || '',       
-  modelId: import.meta.env.VITE_DOUBAO_MODEL_ID || '',      
-  timeout: 60000,
-};
-
-export function configureDoubao(apiKey: string, modelId: string) {
-  DOUBAO_CONFIG.apiKey = apiKey;
-  DOUBAO_CONFIG.modelId = modelId;
-  localStorage.setItem('plc_doubao_api_key', apiKey);
-  localStorage.setItem('plc_doubao_model_id', modelId);
-}
-
-export function loadDoubaoConfig(): boolean {
-  const apiKey = localStorage.getItem('plc_doubao_api_key');
-  const modelId = localStorage.getItem('plc_doubao_model_id');
-  if (apiKey && modelId) {
-    DOUBAO_CONFIG.apiKey = apiKey;
-    DOUBAO_CONFIG.modelId = modelId;
-    return true;
-  }
-  return false;
-}
 
 export function isAIConfigured(): boolean {
   // 优先使用后端。在单域名/同域部署下（如 Vercel 部署，BACKEND_URL 为空代表使用相对路径），后端 API 默认可用。

@@ -1,8 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Award, CalendarDays, Camera, ChevronRight, Info, Loader2, LogOut, MapPin, MapPinned, Orbit, PackageOpen, Pencil, ScrollText, Scissors, Settings, ShieldCheck, ShoppingCart, Sparkles, Stamp, Trash2, UserRound, UsersRound, X } from 'lucide-react';
-import { getStamps, clearStamps, getCurrentUser, logout, saveCurrentUser, getBoundMembers, saveBoundMembers, type StampRecord, type BoundMember, type User } from '../store';
+import { Award, CalendarDays, Camera, ChevronRight, Copy, Info, Loader2, LogOut, MapPin, MapPinned, Orbit, PackageOpen, Pencil, ScrollText, Scissors, Search, Settings, ShieldCheck, ShoppingCart, Sparkles, Stamp, Trash2, UserPlus, UserRound, UsersRound, X } from 'lucide-react';
+import { getStamps, clearStamps, getCurrentUser, logout, saveCurrentUser, getBoundMembers, saveBoundMembers, PRESET_AVATARS, BELIEF_META, MBTI_TYPES, type BeliefSystem, type StampRecord, type BoundMember, type User } from '../store';
+import { AvatarPickerModal } from '../components/AvatarPickerModal';
+import { BeliefIcon } from '../components/BeliefIcon';
+import { lookupExistingUser, syncUserProfileToServer, type LookedUpUser } from '../lib/profileSync';
 
 export const ProfilePage = () => {
   const navigate = useNavigate();
@@ -16,16 +19,27 @@ export const ProfilePage = () => {
     setStamps(getStamps());
     setBoundMembers(getBoundMembers());
     
-    // Sync Bazi states when user changes
+    // Sync profile states when user changes & sync to backend directory for Star-ID
     if (currentUser) {
-      setMyPref(currentUser.divinationPreference || 'bazi');
+      setMyPref(currentUser.beliefSystem || currentUser.divinationPreference || 'bazi');
+      setMyHomeCity(currentUser.homeCity || currentUser.baziInfo?.birthPlace || '杭州');
+      setMyPhone(currentUser.phone || '');
+      setMyDiscoverable(currentUser.discoverable !== false);
+      setMyMbtiType(currentUser.mbtiType || 'INFP');
+      setMyRationalPriority(currentUser.rationalPriority || 'no_queue');
       setMyBirthDate(currentUser.baziInfo?.birthDate || '1998-06-15');
       setMyBirthTime(currentUser.baziInfo?.birthTime || '12:00');
       setMyBirthPlace(currentUser.baziInfo?.birthPlace || '杭州');
+      void syncUserProfileToServer(currentUser).then((synced) => {
+        if (synced?.shortCode) {
+          setUser((prev) => (prev ? { ...prev, shortCode: synced.shortCode, discoverable: synced.discoverable !== false } : prev));
+        }
+      });
     }
   }, [navigate]); // 监听导航变化
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showAvatarModal, setShowAvatarModal] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [selectedStamp, setSelectedStamp] = useState<StampRecord | null>(null);
@@ -37,35 +51,103 @@ export const ProfilePage = () => {
   const [showEditBaziModal, setShowEditBaziModal] = useState(false);
   const [showAddPartnerModal, setShowAddPartnerModal] = useState(false);
 
-  // States for editing Bazi settings
-  const [myPref, setMyPref] = useState<'tarot' | 'bazi'>(user?.divinationPreference || 'bazi');
+  // States for editing personal profile (supports all 4 belief systems)
+  const [myPref, setMyPref] = useState<BeliefSystem>(user?.beliefSystem || user?.divinationPreference || 'bazi');
+  const [myHomeCity, setMyHomeCity] = useState(user?.homeCity || user?.baziInfo?.birthPlace || '杭州');
+  const [myPhone, setMyPhone] = useState(user?.phone || '');
+  const [myDiscoverable, setMyDiscoverable] = useState(user?.discoverable !== false);
+  const [myMbtiType, setMyMbtiType] = useState(user?.mbtiType || 'INFP');
+  const [myRationalPriority, setMyRationalPriority] = useState<'rating' | 'value' | 'no_queue' | 'easy_walk'>(user?.rationalPriority || 'no_queue');
   const [myBirthDate, setMyBirthDate] = useState(user?.baziInfo?.birthDate || '1998-06-15');
   const [myBirthTime, setMyBirthTime] = useState(user?.baziInfo?.birthTime || '12:00');
   const [myBirthPlace, setMyBirthPlace] = useState(user?.baziInfo?.birthPlace || '杭州');
 
-  // States for adding a new bound member
+  // States for adding a new bound member (supports all 4 belief systems + existing user lookup)
   const [newPartnerName, setNewPartnerName] = useState('');
+  const [newPartnerAvatar, setNewPartnerAvatar] = useState<string | undefined>(undefined);
+  const [newPartnerLinkedUserId, setNewPartnerLinkedUserId] = useState<string | undefined>(undefined);
+  const [newPartnerShortCode, setNewPartnerShortCode] = useState<string | undefined>(undefined);
   const [newPartnerRelation, setNewPartnerRelation] = useState<'family' | 'friend' | 'partner' | 'other'>('friend');
-  const [newPartnerMethod, setNewPartnerMethod] = useState<'tarot' | 'bazi'>('bazi');
+  const [newPartnerMethod, setNewPartnerMethod] = useState<BeliefSystem>('bazi');
+  const [newPartnerMbti, setNewPartnerMbti] = useState('ENFP');
+  const [newPartnerPriority, setNewPartnerPriority] = useState<'rating' | 'value' | 'no_queue' | 'easy_walk'>('no_queue');
   const [newPartnerDate, setNewPartnerDate] = useState('1998-06-15');
   const [newPartnerTime, setNewPartnerTime] = useState('12:00');
   const [newPartnerPlace, setNewPartnerPlace] = useState('杭州');
+
+  // Lookup existing user state
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupResult, setLookupResult] = useState<LookedUpUser | null>(null);
+
+  const handleLookupExistingUser = async () => {
+    const q = lookupQuery.trim();
+    if (q.length < 4) {
+      setLookupError('请输入完整的星途 ID（如 XT-123456）、邮箱或手机号');
+      return;
+    }
+    setLookupError('');
+    setLookupResult(null);
+    setLookupLoading(true);
+    try {
+      const found = await lookupExistingUser(q);
+      setLookupResult(found);
+    } catch (err: any) {
+      setLookupError(err?.message || '未找到匹配的用户');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const applyLookedUpUser = (found: LookedUpUser) => {
+    setNewPartnerName(found.username);
+    setNewPartnerAvatar(found.avatar);
+    setNewPartnerLinkedUserId(found.userId);
+    setNewPartnerShortCode(found.shortCode);
+    setNewPartnerMethod(found.beliefSystem || 'bazi');
+    if (found.baziInfo) {
+      setNewPartnerDate(found.baziInfo.birthDate || '1998-06-15');
+      setNewPartnerTime(found.baziInfo.birthTime || '12:00');
+      setNewPartnerPlace(found.baziInfo.birthPlace || found.homeCity || '杭州');
+    } else if (found.homeCity) {
+      setNewPartnerPlace(found.homeCity);
+    }
+    if (found.mbtiType) setNewPartnerMbti(found.mbtiType);
+    if (found.rationalPriority) setNewPartnerPriority(found.rationalPriority);
+    triggerToast(`已带入「${found.username}」的档案，确认关系后点击缔结契约即可`);
+  };
 
   // States for editing a partner
   const [showEditPartnerModal, setShowEditPartnerModal] = useState(false);
   const [editPartnerId, setEditPartnerId] = useState('');
   const [editPartnerName, setEditPartnerName] = useState('');
   const [editPartnerRelation, setEditPartnerRelation] = useState<'family' | 'friend' | 'partner' | 'other'>('friend');
-  const [editPartnerMethod, setEditPartnerMethod] = useState<'tarot' | 'bazi'>('bazi');
+  const [editPartnerMethod, setEditPartnerMethod] = useState<BeliefSystem>('bazi');
+  const [editPartnerMbti, setEditPartnerMbti] = useState('ENFP');
+  const [editPartnerPriority, setEditPartnerPriority] = useState<'rating' | 'value' | 'no_queue' | 'easy_walk'>('no_queue');
   const [editPartnerDate, setEditPartnerDate] = useState('1998-06-15');
   const [editPartnerTime, setEditPartnerTime] = useState('12:00');
   const [editPartnerPlace, setEditPartnerPlace] = useState('杭州');
+
+  const RATIONAL_PRIORITY_LABELS: Record<'rating' | 'value' | 'no_queue' | 'easy_walk', string> = {
+    no_queue: '免排队高效',
+    rating: '口碑高评分',
+    value: '高性价比',
+    easy_walk: '少走路省力',
+  };
 
   const handleSaveMyBazi = () => {
     if (!user) return;
     const updatedUser: User = {
       ...user,
-      divinationPreference: myPref,
+      beliefSystem: myPref,
+      homeCity: myHomeCity.trim() || '杭州',
+      phone: myPhone.trim() || undefined,
+      discoverable: myDiscoverable,
+      mbtiType: myPref === 'mbti' ? myMbtiType : undefined,
+      rationalPriority: myPref === 'rational' ? myRationalPriority : undefined,
+      divinationPreference: myPref === 'bazi' ? 'bazi' : 'tarot',
       baziInfo: myPref === 'bazi' ? {
         birthDate: myBirthDate,
         birthTime: myBirthTime,
@@ -74,8 +156,9 @@ export const ProfilePage = () => {
     };
     saveCurrentUser(updatedUser);
     setUser(updatedUser);
+    void syncUserProfileToServer(updatedUser);
     setShowEditBaziModal(false);
-    triggerToast('个人天命档案已更新');
+    triggerToast('个人决策档案已更新');
   };
 
   const handleAddPartner = () => {
@@ -86,6 +169,9 @@ export const ProfilePage = () => {
     const newMember: BoundMember = {
       id: `bound_${Date.now()}`,
       name: newPartnerName.trim(),
+      avatar: newPartnerAvatar,
+      linkedUserId: newPartnerLinkedUserId,
+      shortCode: newPartnerShortCode,
       divinationMethod: newPartnerMethod,
       relationTag: newPartnerRelation,
       mood: 'tired',
@@ -94,7 +180,16 @@ export const ProfilePage = () => {
         birthTime: newPartnerTime,
         birthPlace: newPartnerPlace,
         queryType: 'travel'
-      } : undefined
+      } : undefined,
+      mbtiInfo: newPartnerMethod === 'mbti' ? {
+        type: newPartnerMbti,
+        socialBattery: 'medium'
+      } : undefined,
+      rationalInfo: newPartnerMethod === 'rational' ? {
+        budgetPerPerson: 150,
+        maxDriveMinutes: 40,
+        priority: newPartnerPriority
+      } : undefined,
     };
     const updated = [...boundMembers, newMember];
     saveBoundMembers(updated);
@@ -103,6 +198,12 @@ export const ProfilePage = () => {
     
     // Clear inputs
     setNewPartnerName('');
+    setNewPartnerAvatar(undefined);
+    setNewPartnerLinkedUserId(undefined);
+    setNewPartnerShortCode(undefined);
+    setLookupQuery('');
+    setLookupResult(null);
+    setLookupError('');
     setNewPartnerRelation('friend');
     setNewPartnerMethod('bazi');
     
@@ -133,7 +234,16 @@ export const ProfilePage = () => {
             birthTime: editPartnerTime,
             birthPlace: editPartnerPlace,
             queryType: m.baziInfo?.queryType || 'travel'
-          } : undefined
+          } : undefined,
+          mbtiInfo: editPartnerMethod === 'mbti' ? {
+            type: editPartnerMbti,
+            socialBattery: m.mbtiInfo?.socialBattery || 'medium'
+          } : undefined,
+          rationalInfo: editPartnerMethod === 'rational' ? {
+            budgetPerPerson: m.rationalInfo?.budgetPerPerson || 150,
+            maxDriveMinutes: m.rationalInfo?.maxDriveMinutes || 40,
+            priority: editPartnerPriority
+          } : undefined,
         };
       }
       return m;
@@ -331,17 +441,98 @@ export const ProfilePage = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
-          <div className="profile-avatar" style={{ width: '76px', height: '76px', background: '#25221F', border: '4px solid #4a433a', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: 'inset 4px 4px 0px rgba(0,0,0,0.5)', fontSize: '40px' }}>
-            <UserRound size={30} />
-          </div>
+          <button
+            type="button"
+            onClick={() => user && setShowAvatarModal(true)}
+            disabled={!user}
+            aria-label="点击更换头像"
+            title={user ? '点击更换或上传头像' : '请先登录'}
+            className="profile-avatar"
+            style={{
+              position: 'relative',
+              width: '76px',
+              height: '76px',
+              padding: 0,
+              borderRadius: '20px',
+              background: '#1a1626',
+              border: '2px solid rgba(212, 175, 55, 0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 8px 22px rgba(0,0,0,0.45)',
+              overflow: 'visible',
+              cursor: user ? 'pointer' : 'default',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ width: '100%', height: '100%', borderRadius: '18px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {user ? (
+                <img
+                  src={user.avatar || PRESET_AVATARS[0].url}
+                  alt={user.username}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              ) : (
+                <UserRound size={30} />
+              )}
+            </div>
+            {user && (
+              <span
+                style={{
+                  position: 'absolute',
+                  right: '-4px',
+                  bottom: '-4px',
+                  width: '24px',
+                  height: '24px',
+                  borderRadius: '50%',
+                  background: 'linear-gradient(135deg, #f3d586, #d4af37)',
+                  color: '#14101c',
+                  border: '2px solid #13111c',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxShadow: '0 3px 10px rgba(0,0,0,0.45)',
+                }}
+              >
+                <Camera size={12} />
+              </span>
+            )}
+          </button>
           <div>
             <h2 style={{ fontSize: '1.4rem', fontWeight: 700, marginBottom: '8px' }}>{user ? user.username : '未登录'}</h2>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span style={{ background: user ? 'var(--primary)' : 'var(--bg-surface)', border: '2px solid var(--pixel-border-color)', color: user ? '#000' : 'var(--text-muted)', fontSize: '0.65rem', padding: '2px 6px', fontWeight: 700 }}>
                 {user ? `LV.${user.level} 城市学徒` : '暂无等级'}
               </span>
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>经验值: {user ? `${user.exp}/500` : '-/-'}</span>
             </div>
+            {user?.shortCode && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(user.shortCode || '').catch(() => {});
+                  triggerToast(`已复制星途 ID：${user.shortCode}，发给好友即可一键添加`);
+                }}
+                style={{
+                  marginTop: '8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '3px 9px',
+                  borderRadius: '999px',
+                  border: '1px solid rgba(212, 175, 55, 0.34)',
+                  background: 'rgba(212, 175, 55, 0.09)',
+                  color: '#f3d999',
+                  fontSize: '0.68rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+                title="点击复制你的星途 ID"
+              >
+                <span>星途 ID · {user.shortCode}</span>
+                <Copy size={11} />
+              </button>
+            )}
           </div>
         </div>
         {!user && (
@@ -379,7 +570,10 @@ export const ProfilePage = () => {
               </h4>
               <button 
                 onClick={() => {
-                  setMyPref(user.divinationPreference || 'bazi');
+                  setMyPref(user.beliefSystem || user.divinationPreference || 'bazi');
+                  setMyHomeCity(user.homeCity || user.baziInfo?.birthPlace || '杭州');
+                  setMyMbtiType(user.mbtiType || 'INFP');
+                  setMyRationalPriority(user.rationalPriority || 'no_queue');
                   setMyBirthDate(user.baziInfo?.birthDate || '1998-06-15');
                   setMyBirthTime(user.baziInfo?.birthTime || '12:00');
                   setMyBirthPlace(user.baziInfo?.birthPlace || '杭州');
@@ -394,14 +588,23 @@ export const ProfilePage = () => {
             
             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div>
-                占卜偏好: <span style={{ color: '#fff', fontWeight: 'bold' }}>{user.divinationPreference === 'bazi' ? '东方八字' : '西方塔罗'}</span>
+                决策体系: <span style={{ color: '#fff', fontWeight: 'bold' }}>{BELIEF_META[user.beliefSystem || user.divinationPreference || 'bazi']?.label || '东方八字'}</span>
               </div>
-              {user.divinationPreference === 'bazi' && user.baziInfo && (
+              {user.homeCity && (
+                <div>常驻城市: <span style={{ color: '#fff' }}>{user.homeCity}</span></div>
+              )}
+              {(user.beliefSystem || user.divinationPreference) === 'bazi' && user.baziInfo && (
                 <>
                   <div>公历生日: <span style={{ color: '#fff' }}>{user.baziInfo.birthDate}</span></div>
                   <div>出生时辰: <span style={{ color: '#fff' }}>{user.baziInfo.birthTime}</span></div>
                   <div>出生地点: <span style={{ color: '#fff' }}>{user.baziInfo.birthPlace}</span></div>
                 </>
+              )}
+              {user.beliefSystem === 'mbti' && user.mbtiType && (
+                <div>MBTI 人格: <span style={{ color: '#fff' }}>{user.mbtiType}</span></div>
+              )}
+              {user.beliefSystem === 'rational' && user.rationalPriority && (
+                <div>出行优先级: <span style={{ color: '#fff' }}>{RATIONAL_PRIORITY_LABELS[user.rationalPriority]}</span></div>
               )}
             </div>
           </div>
@@ -448,21 +651,54 @@ export const ProfilePage = () => {
                       border: '1px solid var(--pixel-border-color)' 
                     }}
                   >
-                    <div style={{ textAlign: 'left' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#fff' }}>{member.name}</span>
-                        <span style={{ 
-                          fontSize: '0.6rem', 
-                          background: 'rgba(255,255,255,0.06)', 
-                          color: 'var(--text-secondary)',
-                          padding: '1px 6px',
-                          border: '1px solid var(--pixel-border-color)'
-                        }}>
-                          {tagEmojis[member.relationTag]}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                        偏好: {member.divinationMethod === 'bazi' ? `八字 (${member.baziInfo?.birthDate})` : '塔罗'}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', textAlign: 'left' }}>
+                      {member.avatar && (
+                        <img
+                          src={member.avatar}
+                          alt={member.name}
+                          style={{
+                            width: '36px',
+                            height: '36px',
+                            borderRadius: '10px',
+                            objectFit: 'cover',
+                            border: '1px solid rgba(212, 175, 55, 0.35)',
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#fff' }}>{member.name}</span>
+                          <span style={{ 
+                            fontSize: '0.6rem', 
+                            background: 'rgba(255,255,255,0.06)', 
+                            color: 'var(--text-secondary)',
+                            padding: '1px 6px',
+                            border: '1px solid var(--pixel-border-color)'
+                          }}>
+                            {tagEmojis[member.relationTag]}
+                          </span>
+                          {member.shortCode && (
+                            <span style={{
+                              fontSize: '0.58rem',
+                              color: '#e8c468',
+                              background: 'rgba(212, 175, 55, 0.12)',
+                              padding: '1px 6px',
+                              borderRadius: '999px'
+                            }}>
+                              {member.shortCode}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                          决策体系: {member.divinationMethod === 'bazi'
+                            ? `东方八字 (${member.baziInfo?.birthDate || '已配置'})`
+                            : member.divinationMethod === 'mbti'
+                              ? `MBTI 节奏 (${member.mbtiInfo?.type || 'ENFP'})`
+                              : member.divinationMethod === 'rational'
+                                ? `唯物科学 (${RATIONAL_PRIORITY_LABELS[member.rationalInfo?.priority || 'no_queue']})`
+                                : '塔罗星象'}
+                        </div>
                       </div>
                     </div>
 
@@ -473,6 +709,8 @@ export const ProfilePage = () => {
                           setEditPartnerName(member.name);
                           setEditPartnerRelation(member.relationTag);
                           setEditPartnerMethod(member.divinationMethod);
+                          setEditPartnerMbti(member.mbtiInfo?.type || 'ENFP');
+                          setEditPartnerPriority(member.rationalInfo?.priority || 'no_queue');
                           setEditPartnerDate(member.baziInfo?.birthDate || '1998-06-15');
                           setEditPartnerTime(member.baziInfo?.birthTime || '12:00');
                           setEditPartnerPlace(member.baziInfo?.birthPlace || '杭州');
@@ -778,50 +1016,45 @@ export const ProfilePage = () => {
           </motion.div>
         )}
 
-        {/* 编辑个人天命档案弹窗 */}
+        {/* 编辑个人决策档案弹窗 */}
         {showEditBaziModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="modal-overlay" onClick={() => setShowEditBaziModal(false)}>
             <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="pixel-panel modal-content" style={{ padding: '24px' }} onClick={e => e.stopPropagation()}>
-              <h3 className="font-mystic" style={{ marginBottom: '20px', textAlign: 'center', color: 'var(--primary)' }}>编辑天命档案</h3>
+              <h3 className="font-mystic" style={{ marginBottom: '20px', textAlign: 'center', color: 'var(--primary)' }}>编辑个人决策档案</h3>
               
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '6px' }}>占卜偏好</label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setMyPref('bazi')}
-                      style={{
-                        flex: 1,
-                        padding: '8px',
-                        fontSize: '0.75rem',
-                        background: myPref === 'bazi' ? 'var(--primary-dim)' : 'transparent',
-                        color: myPref === 'bazi' ? 'var(--primary)' : 'var(--text-muted)',
-                        border: `1px solid ${myPref === 'bazi' ? 'var(--primary)' : 'var(--pixel-border-color)'}`,
-                        boxShadow: 'none',
-                        height: 'auto'
-                      }}
-                    >
-                      东方八字
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setMyPref('tarot')}
-                      style={{
-                        flex: 1,
-                        padding: '8px',
-                        fontSize: '0.75rem',
-                        background: myPref === 'tarot' ? 'var(--primary-dim)' : 'transparent',
-                        color: myPref === 'tarot' ? 'var(--primary)' : 'var(--text-muted)',
-                        border: `1px solid ${myPref === 'tarot' ? 'var(--primary)' : 'var(--pixel-border-color)'}`,
-                        boxShadow: 'none',
-                        height: 'auto'
-                      }}
-                    >
-                      西方塔罗
-                    </button>
+                  <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '6px' }}>决策体系偏好</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                    {(['bazi', 'tarot', 'mbti', 'rational'] as BeliefSystem[]).map((key) => {
+                      const active = myPref === key;
+                      const accent = BELIEF_META[key].accent;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          className="btn"
+                          onClick={() => setMyPref(key)}
+                          style={{
+                            padding: '10px 12px',
+                            fontSize: '0.78rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '7px',
+                            background: active ? 'rgba(212, 175, 55, 0.12)' : 'rgba(255, 255, 255, 0.025)',
+                            color: active ? accent : 'rgba(235, 226, 212, 0.72)',
+                            border: `1px solid ${active ? accent : 'rgba(255, 255, 255, 0.1)'}`,
+                            boxShadow: active ? `0 0 14px ${accent}22` : 'none',
+                            height: 'auto',
+                            transition: 'all 0.18s ease',
+                          }}
+                        >
+                          <BeliefIcon belief={key} size={16} />
+                          <span>{BELIEF_META[key].label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -829,39 +1062,61 @@ export const ProfilePage = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生公历日期</label>
-                      <input
-                        type="text"
-                        placeholder="YYYY-MM-DD"
-                        value={myBirthDate}
-                        onChange={(e) => setMyBirthDate(e.target.value)}
-                        className="bazi-input"
-                      />
+                      <input type="text" placeholder="YYYY-MM-DD" value={myBirthDate} onChange={(e) => setMyBirthDate(e.target.value)} className="bazi-input" />
                     </div>
-
                     <div className="bazi-fields-row">
                       <div className="bazi-time-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生时辰</label>
-                        <input
-                          type="text"
-                          placeholder="HH:MM"
-                          value={myBirthTime}
-                          onChange={(e) => setMyBirthTime(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="HH:MM" value={myBirthTime} onChange={(e) => setMyBirthTime(e.target.value)} className="bazi-input" />
                       </div>
                       <div className="bazi-place-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生地点</label>
-                        <input
-                          type="text"
-                          placeholder="省/市"
-                          value={myBirthPlace}
-                          onChange={(e) => setMyBirthPlace(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="省/市" value={myBirthPlace} onChange={(e) => setMyBirthPlace(e.target.value)} className="bazi-input" />
                       </div>
                     </div>
                   </div>
                 )}
+
+                {myPref === 'mbti' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>MBTI 人格类型</label>
+                    <select value={myMbtiType} onChange={(e) => setMyMbtiType(e.target.value)} className="bazi-input">
+                      {MBTI_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                )}
+
+                {myPref === 'rational' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>最看重的出行指标</label>
+                    <select value={myRationalPriority} onChange={(e) => setMyRationalPriority(e.target.value as any)} className="bazi-input">
+                      <option value="no_queue">免排队高效</option>
+                      <option value="rating">口碑高评分</option>
+                      <option value="value">高性价比</option>
+                      <option value="easy_walk">少走路省力</option>
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>常驻城市</label>
+                  <input type="text" placeholder="例如：杭州、南京、深圳" value={myHomeCity} onChange={(e) => setMyHomeCity(e.target.value)} className="bazi-input" />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>手机号（可选，用于好友搜索绑定）</label>
+                  <input type="tel" placeholder="填写后好友可通过手机号找到你" value={myPhone} onChange={(e) => setMyPhone(e.target.value)} className="bazi-input" />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.72rem', color: 'rgba(235,226,212,0.78)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={myDiscoverable}
+                    onChange={(e) => setMyDiscoverable(e.target.checked)}
+                    style={{ accentColor: '#d4af37' }}
+                  />
+                  <span>允许好友通过星途 ID / 邮箱 / 手机号搜索添加我</span>
+                </label>
               </div>
 
               <div style={{ display: 'flex', gap: '12px', marginTop: '24px' }}>
@@ -876,8 +1131,119 @@ export const ProfilePage = () => {
         {showAddPartnerModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="modal-overlay" onClick={() => setShowAddPartnerModal(false)}>
             <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="pixel-panel modal-content" style={{ padding: '24px' }} onClick={e => e.stopPropagation()}>
-              <h3 className="font-mystic" style={{ marginBottom: '20px', textAlign: 'center', color: 'var(--primary)' }}>缔结新旅伴契约</h3>
+              <h3 className="font-mystic" style={{ marginBottom: '16px', textAlign: 'center', color: 'var(--primary)' }}>缔结新旅伴契约</h3>
               
+              {/* 搜索已有用户一键带入 */}
+              <div style={{
+                marginBottom: '14px',
+                padding: '12px',
+                borderRadius: '12px',
+                background: 'rgba(212, 175, 55, 0.06)',
+                border: '1px solid rgba(212, 175, 55, 0.24)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px'
+              }}>
+                <div style={{ fontSize: '0.72rem', color: '#f3d999', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <Search size={13} />
+                  <span>查找已有玄途用户（一键导入档案）</span>
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <input
+                    type="text"
+                    placeholder="输入星途 ID (XT-...) / 邮箱 / 手机号"
+                    value={lookupQuery}
+                    onChange={(e) => setLookupQuery(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleLookupExistingUser(); } }}
+                    style={{
+                      flex: 1,
+                      background: 'rgba(10, 8, 16, 0.72)',
+                      border: '1px solid rgba(255,255,255,0.14)',
+                      borderRadius: '9px',
+                      color: '#fff',
+                      padding: '8px 10px',
+                      fontSize: '0.76rem',
+                      outline: 'none'
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={lookupLoading}
+                    onClick={() => void handleLookupExistingUser()}
+                    style={{
+                      padding: '0 12px',
+                      borderRadius: '9px',
+                      border: 'none',
+                      background: 'linear-gradient(135deg, #f3d586, #d4af37)',
+                      color: '#14101c',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {lookupLoading ? '查找中…' : '查找'}
+                  </button>
+                </div>
+
+                {lookupError && (
+                  <div style={{ fontSize: '0.68rem', color: '#ff9c9c' }}>{lookupError}</div>
+                )}
+
+                {lookupResult && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    padding: '9px 10px',
+                    borderRadius: '10px',
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(212, 175, 55, 0.32)'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                      <img
+                        src={lookupResult.avatar}
+                        alt={lookupResult.username}
+                        style={{ width: '36px', height: '36px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{lookupResult.username}</span>
+                          <span style={{ fontSize: '0.62rem', color: '#e8c468' }}>{lookupResult.shortCode}</span>
+                        </div>
+                        <div style={{ fontSize: '0.66rem', color: 'rgba(235,226,212,0.62)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <BeliefIcon belief={lookupResult.beliefSystem} size={12} />
+                          <span>{BELIEF_META[lookupResult.beliefSystem]?.label}</span>
+                          {lookupResult.maskedContact && <span>· {lookupResult.maskedContact}</span>}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => applyLookedUpUser(lookupResult)}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(212, 175, 55, 0.5)',
+                        background: 'rgba(212, 175, 55, 0.16)',
+                        color: '#f6dc93',
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        cursor: 'pointer',
+                        flexShrink: 0
+                      }}
+                    >
+                      <UserPlus size={12} />
+                      <span>带入</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>旅伴大名</label>
@@ -922,10 +1288,10 @@ export const ProfilePage = () => {
                   </div>
 
                   <div style={{ flex: 1 }}>
-                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>占卜偏好</label>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>决策体系</label>
                     <select
                       value={newPartnerMethod}
-                      onChange={(e) => setNewPartnerMethod(e.target.value as any)}
+                      onChange={(e) => setNewPartnerMethod(e.target.value as BeliefSystem)}
                       style={{
                         width: '100%',
                         background: '#1a1714',
@@ -937,7 +1303,9 @@ export const ProfilePage = () => {
                       }}
                     >
                       <option value="bazi">东方八字</option>
-                      <option value="tarot">西方塔罗</option>
+                      <option value="tarot">塔罗星象</option>
+                      <option value="mbti">MBTI 节奏</option>
+                      <option value="rational">唯物科学</option>
                     </select>
                   </div>
                 </div>
@@ -946,37 +1314,39 @@ export const ProfilePage = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生公历日期</label>
-                      <input
-                        type="text"
-                        placeholder="YYYY-MM-DD"
-                        value={newPartnerDate}
-                        onChange={(e) => setNewPartnerDate(e.target.value)}
-                        className="bazi-input"
-                      />
+                      <input type="text" placeholder="YYYY-MM-DD" value={newPartnerDate} onChange={(e) => setNewPartnerDate(e.target.value)} className="bazi-input" />
                     </div>
-
                     <div className="bazi-fields-row">
                       <div className="bazi-time-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生时辰</label>
-                        <input
-                          type="text"
-                          placeholder="HH:MM"
-                          value={newPartnerTime}
-                          onChange={(e) => setNewPartnerTime(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="HH:MM" value={newPartnerTime} onChange={(e) => setNewPartnerTime(e.target.value)} className="bazi-input" />
                       </div>
                       <div className="bazi-place-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生地点</label>
-                        <input
-                          type="text"
-                          placeholder="省/市"
-                          value={newPartnerPlace}
-                          onChange={(e) => setNewPartnerPlace(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="省/市" value={newPartnerPlace} onChange={(e) => setNewPartnerPlace(e.target.value)} className="bazi-input" />
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {newPartnerMethod === 'mbti' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>旅伴 MBTI 类型</label>
+                    <select value={newPartnerMbti} onChange={(e) => setNewPartnerMbti(e.target.value)} className="bazi-input">
+                      {MBTI_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                )}
+
+                {newPartnerMethod === 'rational' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>旅伴最看重指标</label>
+                    <select value={newPartnerPriority} onChange={(e) => setNewPartnerPriority(e.target.value as any)} className="bazi-input">
+                      <option value="no_queue">免排队高效</option>
+                      <option value="rating">口碑高评分</option>
+                      <option value="value">高性价比</option>
+                      <option value="easy_walk">少走路省力</option>
+                    </select>
                   </div>
                 )}
               </div>
@@ -1039,10 +1409,10 @@ export const ProfilePage = () => {
                   </div>
 
                   <div style={{ flex: 1 }}>
-                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>占卜偏好</label>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>决策体系</label>
                     <select
                       value={editPartnerMethod}
-                      onChange={(e) => setEditPartnerMethod(e.target.value as any)}
+                      onChange={(e) => setEditPartnerMethod(e.target.value as BeliefSystem)}
                       style={{
                         width: '100%',
                         background: '#1a1714',
@@ -1054,7 +1424,9 @@ export const ProfilePage = () => {
                       }}
                     >
                       <option value="bazi">东方八字</option>
-                      <option value="tarot">西方塔罗</option>
+                      <option value="tarot">塔罗星象</option>
+                      <option value="mbti">MBTI 节奏</option>
+                      <option value="rational">唯物科学</option>
                     </select>
                   </div>
                 </div>
@@ -1063,37 +1435,39 @@ export const ProfilePage = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生公历日期</label>
-                      <input
-                        type="text"
-                        placeholder="YYYY-MM-DD"
-                        value={editPartnerDate}
-                        onChange={(e) => setEditPartnerDate(e.target.value)}
-                        className="bazi-input"
-                      />
+                      <input type="text" placeholder="YYYY-MM-DD" value={editPartnerDate} onChange={(e) => setEditPartnerDate(e.target.value)} className="bazi-input" />
                     </div>
-
                     <div className="bazi-fields-row">
                       <div className="bazi-time-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生时辰</label>
-                        <input
-                          type="text"
-                          placeholder="HH:MM"
-                          value={editPartnerTime}
-                          onChange={(e) => setEditPartnerTime(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="HH:MM" value={editPartnerTime} onChange={(e) => setEditPartnerTime(e.target.value)} className="bazi-input" />
                       </div>
                       <div className="bazi-place-col">
                         <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>出生地点</label>
-                        <input
-                          type="text"
-                          placeholder="省/市"
-                          value={editPartnerPlace}
-                          onChange={(e) => setEditPartnerPlace(e.target.value)}
-                          className="bazi-input"
-                        />
+                        <input type="text" placeholder="省/市" value={editPartnerPlace} onChange={(e) => setEditPartnerPlace(e.target.value)} className="bazi-input" />
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {editPartnerMethod === 'mbti' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>旅伴 MBTI 类型</label>
+                    <select value={editPartnerMbti} onChange={(e) => setEditPartnerMbti(e.target.value)} className="bazi-input">
+                      {MBTI_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                )}
+
+                {editPartnerMethod === 'rational' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '4px' }}>旅伴最看重指标</label>
+                    <select value={editPartnerPriority} onChange={(e) => setEditPartnerPriority(e.target.value as any)} className="bazi-input">
+                      <option value="no_queue">免排队高效</option>
+                      <option value="rating">口碑高评分</option>
+                      <option value="value">高性价比</option>
+                      <option value="easy_walk">少走路省力</option>
+                    </select>
                   </div>
                 )}
               </div>
@@ -1319,6 +1693,20 @@ export const ProfilePage = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {showAvatarModal && user && (
+        <AvatarPickerModal
+          currentAvatar={user.avatar || PRESET_AVATARS[0].url}
+          onSelect={(avatarUrl) => {
+            const updated: User = { ...user, avatar: avatarUrl };
+            saveCurrentUser(updated);
+            setUser(updated);
+            void syncUserProfileToServer(updated);
+            triggerToast('头像已更新 ✨');
+          }}
+          onClose={() => setShowAvatarModal(false)}
+        />
+      )}
 
     </div>
   );

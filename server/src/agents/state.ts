@@ -4,6 +4,20 @@ import type { TraceSink } from "./trace.js";
 export interface Message {
   role: string;
   content: string;
+  imageDataUrl?: string;
+}
+
+export function toModelMessage(m: Message): any {
+  if (m.role === "user" && m.imageDataUrl) {
+    return {
+      role: "user",
+      content: [
+        { type: "text", text: m.content || "请结合图片内容为我分析并给出出行建议" },
+        { type: "image_url", image_url: { url: m.imageDataUrl } }
+      ]
+    };
+  }
+  return { role: m.role as any, content: m.content };
 }
 
 export interface VenueLink {
@@ -39,6 +53,10 @@ export const ChatGraphState = Annotation.Root({
     default: () => [],
   }),
   boundMembers: Annotation<any[]>({
+    reducer: (x, y) => y ?? x,
+    default: () => [],
+  }),
+  userMemories: Annotation<string[]>({
     reducer: (x, y) => y ?? x,
     default: () => [],
   }),

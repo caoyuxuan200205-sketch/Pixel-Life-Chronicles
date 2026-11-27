@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="66%">
+      <stop offset="0%" stop-color="#32214a"/>
+      <stop offset="68%" stop-color="#150f24"/>
+      <stop offset="100%" stop-color="#0b0814"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde8a4"/>
+      <stop offset="100%" stop-color="#cc9b3b"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <circle cx="48" cy="56" r="2.4" fill="#fde8a4" opacity="0.8"/>
+  <circle cx="210" cy="68" r="2" fill="#d3b8ff" opacity="0.85"/>
+  <path d="M46 136 L49 142 L55 145 L49 148 L46 154 L43 148 L37 145 L43 142 Z" fill="#fde8a4" opacity="0.85"/>
+  <!-- Cape -->
+  <path d="M58 256 C64 202 90 184 128 184 C166 184 192 202 198 256 Z" fill="#2c1d45"/>
+  <path d="M98 188 L128 214 L158 188" fill="none" stroke="url(#gold)" stroke-width="4" stroke-linecap="round"/>
+  <!-- Bob Hair Back -->
+  <path d="M70 156 C70 98 92 84 128 84 C164 84 186 98 186 156 C186 178 176 190 164 192 L92 192 C80 190 70 178 70 156 Z" fill="#241936"/>
+  <!-- Face -->
+  <ellipse cx="128" cy="144" rx="42" ry="39" fill="#fee6d6"/>
+  <!-- Side Hair & Bangs -->
+  <path d="M84 126 C92 104 114 100 128 108 C142 100 164 104 172 126 C162 118 148 116 140 125 C132 114 124 114 116 125 C108 116 94 118 84 126 Z" fill="#2d1f45"/>
+  <!-- Cheeks -->
+  <ellipse cx="100" cy="154" rx="7.5" ry="4" fill="#f79fae" opacity="0.55"/>
+  <ellipse cx="156" cy="154" rx="7.5" ry="4" fill="#f79fae" opacity="0.55"/>
+  <!-- Eyes -->
+  <ellipse cx="111" cy="144" rx="6" ry="7.2" fill="#26183b"/>
+  <ellipse cx="145" cy="144" rx="6" ry="7.2" fill="#26183b"/>
+  <circle cx="109" cy="141" r="2.4" fill="#ffffff"/>
+  <circle cx="143" cy="141" r="2.4" fill="#ffffff"/>
+  <circle cx="112" cy="147" r="1.4" fill="#c79eff"/>
+  <circle cx="146" cy="147" r="1.4" fill="#c79eff"/>
+  <!-- Smile -->
+  <path d="M122 158 Q128 164 134 158" fill="none" stroke="#8f5b52" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Starry Beret -->
+  <path d="M74 106 C76 74 104 60 136 62 C166 64 188 80 184 106 C164 114 96 114 74 106 Z" fill="#3a265c" stroke="#cfa242" stroke-width="2.2"/>
+  <path d="M148 76 L151 82 L157 85 L151 88 L148 94 L145 88 L139 85 L145 82 Z" fill="#fde8a4"/>
+  <!-- Floating Tarot Card -->
+  <g transform="rotate(14 196 196)">
+    <rect x="176" y="166" width="38" height="56" rx="6" fill="#1d1433" stroke="url(#gold)" stroke-width="2.4"/>
+    <rect x="181" y="171" width="28" height="46" rx="3" fill="none" stroke="#fde8a4" stroke-width="1" opacity="0.7"/>
+    <path d="M195 184 L198 191 L205 194 L198 197 L195 204 L192 197 L185 194 L192 191 Z" fill="#fde8a4"/>
+  </g>
+</svg>

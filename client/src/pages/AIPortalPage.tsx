@@ -1,9 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle, ChevronLeft, ChevronRight, Clock, Compass, Download, Info, MapPin, Navigation, Orbit, Plane, RefreshCw, Send, Share2, Sparkles, Ticket, Train, Trash2, User, Wand2 } from 'lucide-react';
+import { CheckCircle, ChevronLeft, ChevronRight, Clock, Compass, Download, ImagePlus, Info, MapPin, Menu, Navigation, Orbit, Plane, RefreshCw, Send, Share2, Sparkles, Ticket, Train, Trash2, User, Wand2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import html2canvas from 'html2canvas';
-import { getCurrentUser, getBoundMembers, type BoundMember } from '../store';
+import {
+  getCurrentUser,
+  getBoundMembers,
+  saveJointPlan,
+  type ActivityEvent,
+  type BoundMember,
+  type GroupMember,
+  type JointPlanResult,
+} from '../store';
+import { fetchSSEJSON, type ExecutionTraceEvent } from '../lib/fetchSSE';
+import { compressImageFile, extractImageFromDataTransfer } from '../lib/imageUtils';
+import { getAuthHeaders, getBackendBaseUrl } from '../lib/authHeaders';
+import { ChatHistoryDrawer, type ChatSessionSummary } from '../components/ChatHistoryDrawer';
 
 // ==========================================
 // 轻量级客户端算命排盘计算器 (保证与服务端完全一致)
@@ -684,32 +695,41 @@ const LoadingStepsPanel = ({ theme, isLoading, events }: LoadingStepsPanelProps)
 
                 {/* 文本内容 */}
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-                  <div style={{
-                    fontSize: '0.75rem',
-                    fontWeight: 'bold',
-                    color: '#fff',
-                    transition: 'color 0.3s'
-                  }}>
+                  <div
+                    className={isActive ? 'codex-shimmer-title' : undefined}
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 'bold',
+                      color: '#fff',
+                      transition: 'color 0.3s'
+                    }}
+                  >
                     {event.title}
                   </div>
-                  <div style={{
-                    fontSize: '0.65rem',
-                    color: isActive ? theme.color : 'var(--text-secondary)',
-                    marginTop: '2px',
-                    textAlign: 'left',
-                    transition: 'color 0.3s'
-                  }}>
+                  <div
+                    className={isActive ? 'codex-shimmer-detail' : undefined}
+                    style={{
+                      fontSize: '0.65rem',
+                      color: isActive ? theme.color : 'var(--text-secondary)',
+                      marginTop: '2px',
+                      textAlign: 'left',
+                      transition: 'color 0.3s'
+                    }}
+                  >
                     {event.detail}
                   </div>
                 </div>
 
                 {/* 状态文字 */}
-                <div style={{
-                  fontSize: '0.65rem',
-                  color,
-                  fontWeight: isActive ? 'bold' : 'normal',
-                  flexShrink: 0
-                }}>
+                <div
+                  className={isActive ? 'codex-shimmer-detail' : undefined}
+                  style={{
+                    fontSize: '0.65rem',
+                    color,
+                    fontWeight: isActive ? 'bold' : 'normal',
+                    flexShrink: 0
+                  }}
+                >
                   {statusLabel[event.status]}
                 </div>
 
@@ -911,21 +931,236 @@ export const AIPortalPage = () => {
     }
   };
 
-  // 2. AI 对话聊天历史与输入管理
-  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant', content: string }>>([]);
+  // 2. AI 对话聊天历史与输入管理（支持多模态图片上传 + 豆包同款左侧历史抽屉持久化）
+  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string; imageDataUrl?: string }>>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => `sess_${Date.now()}`);
+  const lastSavedKeyRef = useRef<string>('');
   const [inputValue, setInputValue] = useState(() => sessionStorage.getItem('xuantu_initial_prompt') || '');
+  const [pendingImage, setPendingImage] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  const attachPendingImage = async (file: File | null) => {
+    if (!file) return;
+    const compressed = await compressImageFile(file);
+    if (compressed) setPendingImage(compressed);
+  };
+
+  const handleImageFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    void attachPendingImage(file);
+  };
+
+  const handleChatDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingImage(false);
+    const file = extractImageFromDataTransfer(e.dataTransfer);
+    void attachPendingImage(file);
+  };
+
+  const handleChatPaste = (e: React.ClipboardEvent) => {
+    const file = extractImageFromDataTransfer(e.clipboardData);
+    if (file) {
+      e.preventDefault();
+      void attachPendingImage(file);
+    }
+  };
 
   const [isLoading, setIsLoading] = useState(false);
-  const [traceEvents, setTraceEvents] = useState<import('../lib/fetchSSE').ExecutionTraceEvent[]>([]);
+  const [traceEvents, setTraceEvents] = useState<ExecutionTraceEvent[]>([]);
 
   // 记录每个消息卡片的多路 Booking 预订状态和截屏状态
   const [bookingSuccessMap, setBookingSuccessMap] = useState<Record<number, boolean>>({});
   const [sharedSuccessMap, setSharedSuccessMap] = useState<Record<number, boolean>>({});
+  const [addedToPlanMap, setAddedToPlanMap] = useState<Record<number, boolean>>({});
   const [isCapturing, setIsCapturing] = useState(false);
   const [captureProgress, setCaptureProgress] = useState('');
 
+  // 手动将对话生成的行程方案添加到「行程」页 (/plan)，并同步拉取目的地对应出行日期的实时天气
+  const handleAddChatPlanToItinerary = async (index: number, weekendDeal?: any, rawText?: string) => {
+    const bound = getBoundMembers();
+    const members: GroupMember[] = [];
+    if (currentUser) {
+      members.push({
+        id: 'me',
+        name: currentUser.username || '探索者',
+        divinationMethod: currentUser.divinationPreference || 'tarot',
+        mood: 'tired',
+        baziInfo: currentUser.baziInfo
+          ? { ...currentUser.baziInfo, queryType: 'travel' }
+          : undefined,
+      });
+    }
+
+    // 仅当本轮对话实际提到了某位已绑定旅伴（姓名或关系词）时才纳入行程成员，避免把无关默认伙伴塞进本轮行程
+    const recentChatText = messages
+      .slice(-6)
+      .map((m) => m.content)
+      .join(' ') + ' ' + (rawText || '');
+
+    // 1) 从本轮对话准确推断目的地城市
+    const knownCities = ['杭州', '南京', '上海', '北京', '深圳', '广州', '苏州', '成都', '重庆', '武汉', '长沙', '厦门', '西安', '青岛', '大理', '丽江', '三亚', '福州', '南昌', '桂林', '莫干山', '湖州', '宁波', '无锡', '扬州', '黄山'];
+    const replyAndDealText = `${rawText || ''} ${JSON.stringify(weekendDeal || '')}`;
+    const inferredCity =
+      knownCities.find((c) => replyAndDealText.includes(c)) ||
+      knownCities.find((c) => recentChatText.includes(c)) ||
+      localStorage.getItem('user_current_city') ||
+      '杭州';
+
+    // 2) 从本轮对话准确推断出行日期 (YYYY-MM-DD)
+    const inferTargetDate = (text: string): string => {
+      const now = new Date();
+      const fmt = (d: Date) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const iso = text.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+      if (iso) {
+        return `${iso[1]}-${String(Number(iso[2])).padStart(2, '0')}-${String(Number(iso[3])).padStart(2, '0')}`;
+      }
+      if (/后天/.test(text)) return fmt(new Date(now.getTime() + 2 * 86400000));
+      if (/明天|明日/.test(text)) return fmt(new Date(now.getTime() + 86400000));
+      if (/今天|今日|今晚/.test(text)) return fmt(now);
+      const weekMap: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+      const wk = text.match(/(下)?(?:周|星期)([一二三四五六日天])/);
+      if (wk) {
+        const targetDay = weekMap[wk[2]];
+        let diff = (targetDay - now.getDay() + 7) % 7;
+        if (diff === 0 && wk[1]) diff = 7;
+        else if (wk[1] && diff < 4) diff += 7;
+        return fmt(new Date(now.getTime() + diff * 86400000));
+      }
+      if (/周末/.test(text)) {
+        const diff = (6 - now.getDay() + 7) % 7;
+        return fmt(new Date(now.getTime() + diff * 86400000));
+      }
+      return fmt(now);
+    };
+    const targetDate = inferTargetDate(recentChatText);
+
+    // 3) 实时拉取该城市 + 该出行日期的天气（高德 MCP 2.0 优先，超4天自动切 Open-Meteo 7天预报）
+    let weatherInfo: JointPlanResult['weatherInfo'] = undefined;
+    try {
+      const baseUrl = (import.meta.env.VITE_BACKEND_URL || window.location.origin).replace(/\/$/, '');
+      const wRes = await fetch(`${baseUrl}/api/tools/weather?city=${encodeURIComponent(inferredCity)}&date=${encodeURIComponent(targetDate)}`);
+      if (wRes.ok) {
+        weatherInfo = await wRes.json();
+      }
+    } catch {
+      // ignore weather fetch failure
+    }
+
+    const relationPatterns: Record<string, RegExp> = {
+      family: /爸|妈|父母|家人|长辈|全家|一家|孩子|娃|老人/,
+      partner: /对象|伴侣|女友|男友|女朋友|男朋友|老婆|老公|情侣|爱人/,
+      friend: /朋友|死党|闺蜜|兄弟|同学|同事|搭子/,
+      other: /同伴|伙伴/,
+    };
+
+    for (const bm of bound.slice(0, 3)) {
+      const shortName = bm.name.split(' ')[0];
+      const nameMentioned = shortName && recentChatText.includes(shortName);
+      const relRegex = relationPatterns[bm.relationTag];
+      const relMentioned = relRegex ? relRegex.test(recentChatText) : false;
+      if (nameMentioned || relMentioned) {
+        members.push({
+          id: bm.id,
+          name: bm.name,
+          divinationMethod: bm.divinationMethod,
+          mood: bm.mood,
+          baziInfo: bm.baziInfo ? { ...bm.baziInfo, queryType: 'travel' } : undefined,
+          mbtiInfo: bm.mbtiInfo,
+          rationalInfo: bm.rationalInfo,
+        });
+      }
+    }
+
+    const baseLng = 120.145;
+    const baseLat = 30.258;
+    const planId = `chat_plan_${Date.now()}`;
+    let itinerary: ActivityEvent[] = [];
+    let synthesis = '';
+
+    if (weekendDeal && Array.isArray(weekendDeal.timeline) && weekendDeal.timeline.length > 0) {
+      synthesis = weekendDeal.divinationSynthesis || '玄途 Agent 已根据对话中的多信仰偏好为你编排好本次行程。';
+      itinerary = weekendDeal.timeline.map((node: any, idx: number) => ({
+        id: `chat_ev_${planId}_${idx}`,
+        timeSlot: node.time || `${13 + idx * 2}:00 - ${15 + idx * 2}:00`,
+        activityName: node.tag ? String(node.tag).split('|')[0].trim().slice(0, 12) : `第 ${idx + 1} 站探索`,
+        mysticReasoning: node.mysticReasoning || '结合对话意图与同行人偏好推荐。',
+        poi: {
+          id: `chat_poi_${idx}`,
+          name: node.place || `精选站点 ${idx + 1}`,
+          type: node.tag || '精选体验',
+          rating: 4.8,
+          reviews: 680,
+          tags: node.tag ? String(node.tag).split(/[|｜,，]/).map((s: string) => s.trim()).filter(Boolean) : ['对话定制'],
+          distance: 1200 + idx * 900,
+          direction: ['东南', '西北', '正东', '西南'][idx % 4],
+          location: [baseLng + idx * 0.014, baseLat + (idx % 2 === 0 ? 0.008 : -0.006)],
+          openHours: '09:30 - 21:00',
+          address: localStorage.getItem('user_current_city') || '城市精选地标',
+        },
+      }));
+    } else {
+      const clean = (rawText || '').replace(/\*\*/g, '').replace(/#+\s*/g, '').trim();
+      const lines = clean
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 6);
+      synthesis = lines[0]?.slice(0, 120) || '玄途 Agent 对话定制行程方案。';
+
+      const bulletLines = lines.filter((l) => /^(\d+[.、]|[-•*]|第[一二三四]站|上午|下午|晚上)/.test(l)).slice(0, 4);
+      const picked = bulletLines.length > 0 ? bulletLines : lines.slice(0, 3);
+      itinerary = picked.map((line, idx) => {
+        const cleanedLine = line.replace(/^(\d+[.、]|[-•*])\s*/, '');
+        const [titlePart, ...rest] = cleanedLine.split(/[：:]/);
+        const placeName = titlePart.slice(0, 16) || `定制站点 ${idx + 1}`;
+        const reasoning = rest.join('：').trim() || cleanedLine;
+        return {
+          id: `chat_ev_${planId}_${idx}`,
+          timeSlot: `${10 + idx * 2}:30 - ${12 + idx * 2}:00`,
+          activityName: placeName.slice(0, 10),
+          mysticReasoning: reasoning.slice(0, 120),
+          poi: {
+            id: `chat_poi_${idx}`,
+            name: placeName,
+            type: 'AI 对话精选',
+            rating: 4.8,
+            reviews: 520,
+            tags: ['对话定制'],
+            distance: 1500 + idx * 800,
+            direction: ['东南', '西北', '正南', '东北'][idx % 4],
+            location: [baseLng + idx * 0.015, baseLat + (idx % 2 === 0 ? 0.009 : -0.007)],
+            openHours: '10:00 - 21:00',
+            address: localStorage.getItem('user_current_city') || '目的地精选',
+          },
+        };
+      });
+    }
+
+    const newPlan: JointPlanResult = {
+      id: planId,
+      members,
+      timeBudget: Math.max(2, itinerary.length * 2),
+      divinationSynthesis: synthesis,
+      harmonyScore: 93,
+      weatherInfo,
+      itinerary,
+      individualReadings: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    saveJointPlan(newPlan);
+    setAddedToPlanMap((prev) => ({ ...prev, [index]: true }));
+  };
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isSendingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const didAutoSendRef = useRef(false);
 
   // 获取当前幸运五行动态主题
   const theme = ELEMENT_THEME_MAP[luckyElement] || ELEMENT_THEME_MAP['土'];
@@ -956,22 +1191,24 @@ export const AIPortalPage = () => {
 
 您可以直接向我倾诉心底最渴望的那趟“天命出游心里话”（例如：*我想去个清静的地方泡温泉、吃土鸡*），或者任何出行的诉求。我会即刻为您编织出吉时与美团酒旅开运契约！`;
 
-  // 4. 自动滚动到底部
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // 4. 自动滚动到底部（流式输出时使用 auto 避免高频 smooth 滚动卡顿）
+  const scrollToBottom = (instant = false) => {
+    messagesEndRef.current?.scrollIntoView({ behavior: instant ? 'auto' : 'smooth' });
   };
 
   useEffect(() => {
-    scrollToBottom();
+    scrollToBottom(isLoading);
   }, [messages, isLoading]);
 
   // 判断是否已经开启过真实用户对话
   const hasUserMessages = messages.some(m => m.role === 'user');
 
-  // 发送消息核心逻辑
-  const handleSendMessage = async (customQuery?: string) => {
-    const textToSend = customQuery !== undefined ? customQuery : inputValue;
-    if (!textToSend.trim() || isLoading || isSendingRef.current) return;
+  // 发送消息核心逻辑（支持纯文字或图文多模态）
+  const handleSendMessage = async (customQuery?: string, customImage?: string) => {
+    const rawText = customQuery !== undefined ? customQuery : inputValue;
+    const imageToSend = customImage !== undefined ? customImage : (customQuery !== undefined ? undefined : (pendingImage || undefined));
+    if ((!rawText.trim() && !imageToSend) || isLoading || isSendingRef.current) return;
+    const textToSend = rawText.trim() || '请帮我看看这张图，结合我的同行人信仰偏好给出建议';
 
     // 如果包含美团生活服务导购意图，且尚未激活绑定，自动滑出弹窗
     const isVenueIntent = /外卖|送餐|配送|叫餐|奶茶|咖啡|下午茶|宵夜|早餐|午餐|晚餐|超市|便利店|鲜花|买花|水果|食材|零食|买酒|啤酒|饮料|美妆|日用品|数码|母婴|宠物|即时配送|堂食|团购|代金券|火锅|烧烤|餐厅|聚餐|约饭|餐饮团购|KTV|K歌|唱歌|电影|健身|洗浴|按摩|足疗|美甲|美睫|美发|剪头发|洗车|保养|摄影|亲子|游乐园|剧本杀|买药|送药|药店|药品|处方药|感冒药|退烧药|退热/.test(textToSend);
@@ -981,19 +1218,25 @@ export const AIPortalPage = () => {
     }
 
     isSendingRef.current = true;
-    // 清空输入框
+    // 清空输入框与待发图片
     setInputValue('');
+    if (imageToSend) setPendingImage(null);
 
     let updatedHistory = [...messages];
+    const userMsg = {
+      role: 'user' as const,
+      content: textToSend,
+      ...(imageToSend ? { imageDataUrl: imageToSend } : {})
+    };
 
     // 首次开始聊天时，在聊天历史中预埋 Priest 的欢迎词，构建自然连贯的对话流程
     if (!hasUserMessages) {
       updatedHistory = [
         { role: 'assistant', content: welcomeSpeech },
-        { role: 'user', content: textToSend.trim() }
+        userMsg
       ];
     } else {
-      updatedHistory.push({ role: 'user', content: textToSend.trim() });
+      updatedHistory.push(userMsg);
     }
 
     setMessages(updatedHistory);
@@ -1002,10 +1245,16 @@ export const AIPortalPage = () => {
 
     try {
       const baseUrl = import.meta.env.VITE_BACKEND_URL || window.location.origin;
-      // 过滤系统欢迎词，打包真实上下文
-      const chatHistory = updatedHistory.map(m => ({ role: m.role, content: m.content }));
+      // 打包真实上下文（含多模态图片字段）
+      const chatHistory = updatedHistory.map(m => ({
+        role: m.role,
+        content: m.content,
+        ...(m.imageDataUrl ? { imageDataUrl: m.imageDataUrl } : {})
+      }));
 
-      const { fetchSSEJSON } = await import('../lib/fetchSSE');
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
       // Initialize an empty response so we can stream into it
       setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
@@ -1015,6 +1264,7 @@ export const AIPortalPage = () => {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             messages: chatHistory,
             luckyElement,
@@ -1061,9 +1311,10 @@ export const AIPortalPage = () => {
         return newMsgs;
       });
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Chat AI query error:', err);
       setTraceEvents(prev => {
-        const event: import('../lib/fetchSSE').ExecutionTraceEvent = {
+        const event: ExecutionTraceEvent = {
           id: 'request-error',
           title: '请求执行失败',
           detail: err.message || String(err) || '未知错误',
@@ -1073,11 +1324,10 @@ export const AIPortalPage = () => {
         return [...prev.filter(item => item.id !== event.id), event];
       });
 
-      // 真实反馈错误，完全禁用降级兜底方案
       await new Promise(r => setTimeout(r, 800));
       setMessages(prev => [...prev, {
         role: 'assistant',
-        content: `❌ 时空天命法则编织失败！\n\n【时空断裂报错】：${err.message || err || '未知时空扰动'}\n\n这表明当前 AI 调用未成功跑通。请检查后端环境配置中的 \`QWEN_API_KEY\` 是否正确设置、服务是否在线，或重试提问。`
+        content: `❌ 时空天命法则编织失败！\n\n【时空断裂报错】：${err.message || '未知时空扰动'}\n\n当前 AI 服务暂时繁忙或网络连接异常，请稍后重试提问。`
       }]);
     } finally {
       setIsLoading(false);
@@ -1086,21 +1336,103 @@ export const AIPortalPage = () => {
   };
 
   useEffect(() => {
+    if (didAutoSendRef.current) return;
     const initialPrompt = sessionStorage.getItem('xuantu_initial_prompt');
+    const initialImage = sessionStorage.getItem('xuantu_initial_image') || undefined;
     const shouldAutoSend = sessionStorage.getItem('xuantu_auto_send') === '1';
     sessionStorage.removeItem('xuantu_initial_prompt');
+    sessionStorage.removeItem('xuantu_initial_image');
     sessionStorage.removeItem('xuantu_auto_send');
-    if (!initialPrompt || !shouldAutoSend) return;
-    void handleSendMessage(initialPrompt);
+    if ((!initialPrompt && !initialImage) || !shouldAutoSend) return;
+    didAutoSendRef.current = true;
+    void handleSendMessage(initialPrompt || '', initialImage);
   }, []);
+
+  // 加载历史会话列表
+  const fetchChatSessions = async (query = '') => {
+    try {
+      const headers = await getAuthHeaders();
+      const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+      const res = await fetch(`${getBackendBaseUrl()}/api/chat/sessions${qs}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      }
+    } catch {
+      // ignore network hiccup
+    }
+  };
+
+  useEffect(() => {
+    void fetchChatSessions();
+  }, []);
+
+  // 每轮 AI 生成结束后，自动持久化当前对话到后端 SQLite
+  useEffect(() => {
+    if (isLoading || messages.length === 0) return;
+    const hasUserPrompt = messages.some((m) => m.role === 'user' && (m.content.trim() || m.imageDataUrl));
+    if (!hasUserPrompt) return;
+    const lastMsg = messages[messages.length - 1];
+    if (lastMsg.role === 'assistant' && !lastMsg.content.trim()) return;
+
+    const saveKey = `${activeSessionId}:${messages.length}:${lastMsg.content.slice(-32)}`;
+    if (saveKey === lastSavedKeyRef.current) return;
+    lastSavedKeyRef.current = saveKey;
+
+    (async () => {
+      try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        await fetch(`${getBackendBaseUrl()}/api/chat/sessions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: activeSessionId,
+            city: localStorage.getItem('user_current_city') || currentUser?.homeCity || '杭州',
+            messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          }),
+        });
+        void fetchChatSessions();
+      } catch {
+        // ignore
+      }
+    })();
+  }, [messages, isLoading, activeSessionId, currentUser?.homeCity]);
+
+  const handleSelectHistorySession = async (sessionId: string) => {
+    try {
+      abortControllerRef.current?.abort();
+      const headers = await getAuthHeaders();
+      const res = await fetch(`${getBackendBaseUrl()}/api/chat/sessions/${sessionId}`, { headers });
+      if (!res.ok) return;
+      const detail = await res.json();
+      const loadedMsgs = Array.isArray(detail.messages) ? detail.messages : [];
+      setActiveSessionId(detail.id);
+      setMessages(loadedMsgs);
+      setIsLoading(false);
+      setBookingSuccessMap({});
+      setTraceEvents([]);
+      lastSavedKeyRef.current = `${detail.id}:${loadedMsgs.length}:${loadedMsgs[loadedMsgs.length - 1]?.content?.slice(-32) || ''}`;
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleStartNewSession = () => {
+    abortControllerRef.current?.abort();
+    setActiveSessionId(`sess_${Date.now()}`);
+    setMessages([]);
+    setBookingSuccessMap({});
+    setInputValue('');
+    setPendingImage(null);
+    setIsLoading(false);
+    setTraceEvents([]);
+    lastSavedKeyRef.current = '';
+  };
 
   // 重置对话线程，清除所有状态并返回 Splash
   const handleRestartChat = () => {
-    if (window.confirm('您确定要清空当前的对话，重新向探路祭司卜算提问吗？')) {
-      setMessages([]);
-      setBookingSuccessMap({});
-      setInputValue('');
-      setTraceEvents([]);
+    if (window.confirm('您确定要开启全新的对话吗？当前对话已自动保存在左侧历史记录中。')) {
+      handleStartNewSession();
     }
   };
 
@@ -1108,14 +1440,14 @@ export const AIPortalPage = () => {
   const parseMessageContent = (text: string) => {
     const dealRegex = /<travel_deal>([\s\S]*?)<\/travel_deal>/;
     const hotelRegex = /<hotel_deal>([\s\S]*?)<\/hotel_deal>/;
-    const ticketRegex = /<ticket_deal>([\s\S]*?)<\/ticket_deal>/;
+    const ticketRegexGlobal = /<ticket_deal>([\s\S]*?)<\/ticket_deal>/g;
     const weekendRegex = /<weekend_deal>([\s\S]*?)<\/weekend_deal>/;
     const couponRegex = /<coupon_deal>([\s\S]*?)<\/coupon_deal>/;
 
     let textWithoutDeals = text;
     let deal = null;
     let hotelDeal = null;
-    let ticketDeal = null;
+    const ticketDeals: any[] = [];
     let weekendDeal = null;
     let couponDeal = null;
 
@@ -1133,11 +1465,24 @@ export const AIPortalPage = () => {
       try { hotelDeal = JSON.parse(rawJson); } catch (e) {}
     }
 
-    const ticketMatch = text.match(ticketRegex);
-    if (ticketMatch) {
-      const rawJson = ticketMatch[1].trim();
-      textWithoutDeals = textWithoutDeals.replace(ticketRegex, '').trim();
-      try { ticketDeal = JSON.parse(rawJson); } catch (e) {}
+    const ticketMatches = Array.from(text.matchAll(ticketRegexGlobal));
+    if (ticketMatches.length > 0) {
+      for (const m of ticketMatches) {
+        const cleaned = m[1]
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        try {
+          const parsed = JSON.parse(cleaned);
+          if (parsed && typeof parsed === 'object') ticketDeals.push(parsed);
+        } catch (e) {}
+      }
+      textWithoutDeals = textWithoutDeals.replace(ticketRegexGlobal, '').trim();
+    }
+    // 流式输出尚未闭合的 <ticket_deal> 时隐藏原始 JSON 片段，避免闪烁
+    if (textWithoutDeals.includes('<ticket_deal>')) {
+      textWithoutDeals = textWithoutDeals.replace(/<ticket_deal>[\s\S]*$/, '').trim();
     }
 
     const weekendMatch = text.match(weekendRegex);
@@ -1154,7 +1499,7 @@ export const AIPortalPage = () => {
       try { couponDeal = JSON.parse(rawJson); } catch (e) {}
     }
 
-    return { text: textWithoutDeals, deal, hotelDeal, ticketDeal, weekendDeal, couponDeal };
+    return { text: textWithoutDeals, deal, hotelDeal, ticketDeal: ticketDeals[0] || null, ticketDeals, weekendDeal, couponDeal };
   };
 
   // AI PM 对齐反馈日志推送：将优质样本（如用户保存图片、一键预订）记录为对齐数据飞轮
@@ -1234,6 +1579,7 @@ export const AIPortalPage = () => {
           throw new Error('未找到契约卡片节点');
         }
 
+        const { default: html2canvas } = await import('html2canvas');
         const canvas = await html2canvas(cardElement, {
           useCORS: true,
           allowTaint: false,
@@ -1348,7 +1694,7 @@ export const AIPortalPage = () => {
   // 渲染单条对话气泡组件 (包含 inline 卡片展示)
   const renderMessage = (msg: typeof messages[0], index: number) => {
     const isUser = msg.role === 'user';
-    const { text, deal, hotelDeal, ticketDeal, weekendDeal, couponDeal } = parseMessageContent(msg.content);
+    const { text, deal, hotelDeal, ticketDeal, ticketDeals, weekendDeal, couponDeal } = parseMessageContent(msg.content);
     const isBooked = bookingSuccessMap[index];
 
     const isResponseToUser = !isUser && index > 0 && messages[index - 1]?.role === 'user';
@@ -1433,7 +1779,73 @@ export const AIPortalPage = () => {
               {isUser ? `${currentUser?.username || '探索者'}` : '玄学行程规划'}
             </div>
 
+            {msg.imageDataUrl && (
+              <div style={{ marginBottom: '8px' }}>
+                <img
+                  src={msg.imageDataUrl}
+                  alt="上传的图片"
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: '220px',
+                    borderRadius: '10px',
+                    display: 'block',
+                    objectFit: 'cover',
+                    border: '1px solid rgba(255,255,255,0.14)'
+                  }}
+                />
+              </div>
+            )}
+
             {renderTextWithLinks(text)}
+
+            {/* 普通对话生成出游建议后：由用户手动点击「添加到行程」同步到行程页 */}
+            {!isUser && !weekendDeal && !isLoading && text.trim().length >= 80 && /旅游|出行|行程|建议|推荐|城市|景点|路线|去玩|周末|安排|适合去/.test(text) && (
+              <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                {!addedToPlanMap[index] ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAddChatPlanToItinerary(index, undefined, text)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '999px',
+                      background: 'linear-gradient(135deg, rgba(224,189,116,0.22), rgba(224,189,116,0.08))',
+                      border: '1px solid rgba(224,189,116,0.45)',
+                      color: '#f5d996',
+                      fontSize: '0.74rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Sparkles size={13} />
+                    <span>添加到我的行程</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/plan')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '999px',
+                      background: 'rgba(95, 212, 184, 0.16)',
+                      border: '1px solid rgba(95, 212, 184, 0.45)',
+                      color: '#88ebd3',
+                      fontSize: '0.74rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <CheckCircle size={13} />
+                    <span>已加入行程 · 前往查看 →</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 美团代订开运契约 Ticket 卡片 */}
@@ -1938,145 +2350,234 @@ export const AIPortalPage = () => {
             </motion.div>
           )}
 
-          {/* 美团天命车票/机票卡片 TicketDeal */}
-          {ticketDeal && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              id={`ticket-card-${index}`}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0px',
-                width: '100%',
-                boxSizing: 'border-box',
-                maxWidth: '320px',
-                marginTop: '4px',
-                border: `2px solid ${theme.color}`,
-                boxShadow: `0 0 15px ${theme.glow}, 4px 4px 0 rgba(0,0,0,0.5)`,
-                borderRadius: '0px',
-                background: 'linear-gradient(135deg, #1b1624 0%, #0d0a12 100%)',
-                overflow: 'hidden',
-                position: 'relative'
-              }}
-            >
-              {/* 卡片顶头饰条 */}
-              <div style={{
-                height: '8px',
-                background: `linear-gradient(90deg, ${theme.color} 0%, rgba(255,255,255,0.2) 50%, ${theme.color} 100%)`
-              }} />
-
-              {/* 契约头部 */}
-              <div style={{ padding: '12px 14px 8px 14px', borderBottom: '1px dashed rgba(255,255,255,0.1)', position: 'relative' }}>
-                <span className="font-mystic" style={{ fontSize: '0.85rem', fontWeight: 'bold', color: theme.color, textShadow: `0 0 8px ${theme.glow}`, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  🎫 时空枢纽·{ticketDeal.type === 'train' ? '列车契约' : '飞行契约'}
-                </span>
-                <span style={{ fontSize: '0.55rem', position: 'absolute', top: '13px', right: '14px', color: '#ffb300', border: '1px solid #ffb300', padding: '1px 3px' }}>
-                  {luckyElement}命特惠
-                </span>
-              </div>
-
-              {/* 行程路线与时间 */}
-              <div style={{ padding: '12px 14px 8px 14px', background: 'rgba(255,255,255,0.02)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-                    <span style={{ fontSize: '1rem', fontWeight: 'bold', color: '#fff' }}>{ticketDeal.from}</span>
-                    <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)' }}>出发站</span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flex: 1, margin: '0 10px' }}>
-                    <span style={{ fontSize: '0.55rem', color: theme.color, marginBottom: '2px' }}>{ticketDeal.date}</span>
-                    <div style={{ width: '100%', height: '2px', background: 'rgba(255,255,255,0.15)', display: 'flex', justifyContent: 'center', alignItems: 'center', position: 'relative' }}>
-                      <div style={{ width: '6px', height: '6px', borderRadius: '50%', background: theme.color, position: 'absolute', left: 0 }} />
-                      {ticketDeal.type === 'train' ? <Train size={12} style={{ color: theme.color, background: '#120d1c', padding: '0 2px', zIndex: 2 }} /> : <Plane size={12} style={{ color: theme.color, background: '#120d1c', padding: '0 2px', zIndex: 2 }} />}
-                      <div style={{ width: '6px', height: '6px', borderRadius: '50%', background: theme.color, position: 'absolute', right: 0 }} />
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                    <span style={{ fontSize: '1rem', fontWeight: 'bold', color: '#fff' }}>{ticketDeal.to}</span>
-                    <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)' }}>到达站</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 方案列表 */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 14px', borderBottom: '1px dashed rgba(255,255,255,0.08)' }}>
-                {ticketDeal.options && ticketDeal.options.map((opt: any, optIdx: number) => (
-                  <div
-                    key={optIdx}
+          {/* 车票/机票契约卡片 TicketDeal（支持 12306 实时车次与美团供给，多线路自动渲染多卡） */}
+          {ticketDeals && ticketDeals.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', maxWidth: '380px', marginTop: '6px' }}>
+              {ticketDeals.map((td: any, cardIdx: number) => {
+                const is12306 = td.source === '12306' || (Array.isArray(td.options) && td.options.some((o: any) => !o.link || String(o.link).includes('12306.cn')));
+                return (
+                  <motion.div
+                    key={cardIdx}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: cardIdx * 0.08 }}
+                    id={`ticket-card-${index}-${cardIdx}`}
                     style={{
-                      padding: '10px',
-                      background: 'rgba(255,255,255,0.03)',
-                      border: '1px solid rgba(255,255,255,0.08)',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: '6px',
-                      borderRadius: '0px'
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      border: '1px solid rgba(212, 175, 55, 0.32)',
+                      boxShadow: '0 14px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                      borderRadius: '16px',
+                      background: 'linear-gradient(155deg, rgba(26, 22, 36, 0.96) 0%, rgba(13, 11, 20, 0.98) 100%)',
+                      overflow: 'hidden',
+                      position: 'relative'
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: theme.color }}>
-                        {opt.number} ({opt.seatType})
+                    {/* 顶部细金饰线 */}
+                    <div style={{
+                      height: '3px',
+                      background: `linear-gradient(90deg, transparent 0%, ${theme.color} 35%, #f5d88b 50%, ${theme.color} 65%, transparent 100%)`
+                    }} />
+
+                    {/* 卡片头部 */}
+                    <div style={{
+                      padding: '12px 16px 10px 16px',
+                      borderBottom: '1px solid rgba(255,255,255,0.06)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px'
+                    }}>
+                      <span className="font-mystic" style={{ fontSize: '0.84rem', fontWeight: 700, color: '#f3d999', display: 'flex', alignItems: 'center', gap: '6px', letterSpacing: '0.03em' }}>
+                        {td.type === 'flight' ? <Plane size={14} style={{ color: '#f3d999' }} /> : <Train size={14} style={{ color: '#f3d999' }} />}
+                        {td.type === 'flight' ? '飞行契约' : '铁路车次'}
                       </span>
-                      <span style={{ fontSize: '0.9rem', fontWeight: 'bold', color: '#3CD070' }}>
-                        {opt.price}
+                      <span style={{
+                        fontSize: '0.62rem',
+                        color: is12306 ? '#7ee2a8' : '#f3d999',
+                        background: is12306 ? 'rgba(60, 208, 112, 0.12)' : 'rgba(212, 175, 55, 0.12)',
+                        border: `1px solid ${is12306 ? 'rgba(60, 208, 112, 0.32)' : 'rgba(212, 175, 55, 0.32)'}`,
+                        borderRadius: '999px',
+                        padding: '2px 8px',
+                        fontWeight: 600
+                      }}>
+                        {is12306 ? '12306 实时数据' : `${luckyElement}命特惠`}
                       </span>
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.62rem', color: '#eae3d9' }}>
-                      <span>🕒 {opt.fromTime} → {opt.toTime} ({opt.duration})</span>
+                    {/* 路线总览 */}
+                    <div style={{ padding: '14px 16px 12px 16px', background: 'rgba(255,255,255,0.015)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: '64px' }}>
+                          <span style={{ fontSize: '1.08rem', fontWeight: 700, color: '#faf6ee', letterSpacing: '0.02em' }}>{td.from}</span>
+                          <span style={{ fontSize: '0.62rem', color: 'rgba(234,227,217,0.52)', marginTop: '2px' }}>出发</span>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flex: 1 }}>
+                          <span style={{ fontSize: '0.68rem', color: '#e8cb82', marginBottom: '6px', fontWeight: 500, textAlign: 'center' }}>{td.date}</span>
+                          <div style={{ width: '100%', height: '1px', background: 'linear-gradient(90deg, rgba(212,175,55,0.2), rgba(212,175,55,0.65), rgba(212,175,55,0.2))', display: 'flex', justifyContent: 'center', alignItems: 'center', position: 'relative' }}>
+                            <div style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#e8cb82', position: 'absolute', left: 0 }} />
+                            <span style={{ background: '#171322', padding: '0 6px', display: 'flex', alignItems: 'center', color: '#e8cb82' }}>
+                              {td.type === 'flight' ? <Plane size={12} /> : <Train size={12} />}
+                            </span>
+                            <div style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#e8cb82', position: 'absolute', right: 0 }} />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', minWidth: '64px' }}>
+                          <span style={{ fontSize: '1.08rem', fontWeight: 700, color: '#faf6ee', letterSpacing: '0.02em' }}>{td.to}</span>
+                          <span style={{ fontSize: '0.62rem', color: 'rgba(234,227,217,0.52)', marginTop: '2px' }}>到达</span>
+                        </div>
+                      </div>
                     </div>
 
-                    <p style={{ fontSize: '0.58rem', color: 'var(--text-muted)', margin: '0', textAlign: 'left', fontStyle: 'italic', lineHeight: '1.4' }}>
-                      {opt.desc}
-                    </p>
+                    {/* 车次列表 */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '4px 14px 14px 14px' }}>
+                      {Array.isArray(td.options) && td.options.map((opt: any, optIdx: number) => {
+                        const isMeituanLink = typeof opt.link === 'string' && /dpurl\.cn/i.test(opt.link);
+                        const href = isMeituanLink ? opt.link : (opt.link || 'https://kyfw.12306.cn/otn/leftTicket/init');
+                        return (
+                          <div
+                            key={optIdx}
+                            style={{
+                              padding: '12px 13px',
+                              background: 'rgba(255, 255, 255, 0.032)',
+                              border: '1px solid rgba(255, 255, 255, 0.08)',
+                              borderRadius: '12px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '8px'
+                            }}
+                          >
+                            {/* 第一行：车次号 + 席别 + 余票 + 价格 */}
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{
+                                  fontSize: '0.82rem',
+                                  fontWeight: 700,
+                                  color: '#111015',
+                                  background: 'linear-gradient(135deg, #f5d88b, #d4af37)',
+                                  padding: '2px 8px',
+                                  borderRadius: '6px',
+                                  letterSpacing: '0.03em'
+                                }}>
+                                  {opt.number}
+                                </span>
+                                {opt.seatType && (
+                                  <span style={{ fontSize: '0.72rem', color: 'rgba(245,240,232,0.82)' }}>
+                                    {opt.seatType}
+                                  </span>
+                                )}
+                                {opt.seatStatus && (
+                                  <span style={{
+                                    fontSize: '0.64rem',
+                                    color: '#7ee2a8',
+                                    background: 'rgba(60, 208, 112, 0.12)',
+                                    padding: '1px 6px',
+                                    borderRadius: '999px'
+                                  }}>
+                                    {opt.seatStatus}
+                                  </span>
+                                )}
+                              </div>
+                              <span style={{ fontSize: '1.02rem', fontWeight: 700, color: '#f5d88b', whiteSpace: 'nowrap' }}>
+                                {opt.price}
+                              </span>
+                            </div>
 
-                    {/* 一键预订操作 */}
-                    <div style={{ marginTop: '4px', display: 'flex', gap: '6px' }}>
-                      <a
-                        href={opt.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          flex: 1,
-                          padding: '8px 10px',
-                          background: `linear-gradient(45deg, ${theme.color}, ${theme.accent})`,
-                          color: '#000',
-                          fontWeight: 'bold',
-                          fontSize: '0.68rem',
-                          textAlign: 'center',
-                          textDecoration: 'none',
-                          boxShadow: '0 3px 0 rgba(0,0,0,0.3)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '4px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <span>🤝 契约预订 (美团直达)</span>
-                      </a>
+                            {/* 第二行：大字号发到时刻 + 历时 + 具体站名 */}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '2px 0' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
+                                <span style={{ fontSize: '1.08rem', fontWeight: 700, color: '#ffffff', fontVariantNumeric: 'tabular-nums' }}>
+                                  {opt.fromTime}
+                                </span>
+                                {(opt.fromStation || td.from) && (
+                                  <span style={{ fontSize: '0.66rem', color: 'rgba(234,227,217,0.6)' }}>
+                                    {opt.fromStation || td.from}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', padding: '0 6px' }}>
+                                <span style={{ fontSize: '0.66rem', color: 'rgba(234,227,217,0.72)' }}>{opt.duration}</span>
+                                <div style={{ width: '100%', height: '1px', background: 'rgba(255,255,255,0.18)', position: 'relative' }}>
+                                  <span style={{ position: 'absolute', right: '-1px', top: '-3px', fontSize: '0.5rem', color: 'rgba(255,255,255,0.45)' }}>›</span>
+                                </div>
+                              </div>
+
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                                <span style={{ fontSize: '1.08rem', fontWeight: 700, color: '#ffffff', fontVariantNumeric: 'tabular-nums' }}>
+                                  {opt.toTime}
+                                </span>
+                                {(opt.toStation || td.to) && (
+                                  <span style={{ fontSize: '0.66rem', color: 'rgba(234,227,217,0.6)' }}>
+                                    {opt.toStation || td.to}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* 第三行：亮点说明 */}
+                            {opt.desc && (
+                              <p style={{ fontSize: '0.7rem', color: 'rgba(234,227,217,0.72)', margin: 0, textAlign: 'left', lineHeight: 1.45 }}>
+                                {opt.desc}
+                              </p>
+                            )}
+
+                            {/* 操作按钮 */}
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                marginTop: '2px',
+                                padding: '8px 12px',
+                                borderRadius: '9px',
+                                background: isMeituanLink
+                                  ? `linear-gradient(135deg, ${theme.color}, ${theme.accent})`
+                                  : 'rgba(212, 175, 55, 0.14)',
+                                border: isMeituanLink ? 'none' : '1px solid rgba(212, 175, 55, 0.38)',
+                                color: isMeituanLink ? '#0d0b0a' : '#f5d88b',
+                                fontWeight: 600,
+                                fontSize: '0.72rem',
+                                textAlign: 'center',
+                                textDecoration: 'none',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '5px',
+                                cursor: 'pointer',
+                                transition: 'opacity 0.15s ease'
+                              }}
+                            >
+                              <span>{isMeituanLink ? '🤝 契约预订（美团直达）' : '🚄 前往 12306 官网查票 / 购票'}</span>
+                            </a>
+                          </div>
+                        );
+                      })}
                     </div>
-                  </div>
-                ))}
-              </div>
 
-              {/* 底部票根撕扯装饰效果 */}
-              <div style={{ display: 'flex', alignItems: 'center', width: '100%', height: '14px', overflow: 'hidden', position: 'relative' }}>
-                <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#0d0b0a', borderRight: `2px solid ${theme.color}`, marginLeft: '-6px', zIndex: 10 }} />
-                <div style={{ flex: 1, borderTop: '2px dashed rgba(255,255,255,0.15)', margin: '0 4px' }} />
-                <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#0d0b0a', borderLeft: `2px solid ${theme.color}`, marginRight: '-6px', zIndex: 10 }} />
-              </div>
+                    {/* 底部票根撕扯虚线 */}
+                    <div style={{ display: 'flex', alignItems: 'center', width: '100%', height: '14px', overflow: 'hidden', position: 'relative' }}>
+                      <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: '#0e0c14', border: '1px solid rgba(212,175,55,0.28)', marginLeft: '-7px', zIndex: 2 }} />
+                      <div style={{ flex: 1, borderTop: '1px dashed rgba(255,255,255,0.14)', margin: '0 6px' }} />
+                      <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: '#0e0c14', border: '1px solid rgba(212,175,55,0.28)', marginRight: '-7px', zIndex: 2 }} />
+                    </div>
 
-              {/* 出征吉时推荐 */}
-              <div style={{
-                padding: '10px 14px 12px 14px',
-                fontSize: '0.6rem',
-                color: 'var(--text-muted)',
-                textAlign: 'left'
-              }}>
-                ℹ️ 乘此列车/航班出行，可于时空中契合幸运【{luckyElement}】气场，助推宿命吉运！
-              </div>
-            </motion.div>
+                    {/* 底部说明 */}
+                    <div style={{
+                      padding: '8px 16px 12px 16px',
+                      fontSize: '0.68rem',
+                      color: 'rgba(234,227,217,0.62)',
+                      textAlign: 'left',
+                      lineHeight: 1.45
+                    }}>
+                      {td.note || `✨ 实时车次已核验，顺应今日【${luckyElement}】气场，祝旅途顺遂。`}
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
           )}
 
           {/* 美团周末闲时规划卡片 WeekendDeal */}
@@ -2169,7 +2670,56 @@ export const AIPortalPage = () => {
               </div>
 
               {/* 操作区 */}
-              <div style={{ padding: '12px 14px' }}>
+              <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {/* 手动点击添加到「行程」页 */}
+                {!addedToPlanMap[index] ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAddChatPlanToItinerary(index, weekendDeal, text)}
+                    style={{
+                      width: '100%',
+                      padding: '11px 12px',
+                      borderRadius: '10px',
+                      background: 'linear-gradient(135deg, #e0bd74, #c59b4b)',
+                      border: 'none',
+                      color: '#14110b',
+                      fontWeight: 700,
+                      fontSize: '0.78rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    <span>添加到行程页（生成路线与说服卡）</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/plan')}
+                    style={{
+                      width: '100%',
+                      padding: '11px 12px',
+                      borderRadius: '10px',
+                      background: 'rgba(95, 212, 184, 0.16)',
+                      border: '1px solid rgba(95, 212, 184, 0.48)',
+                      color: '#8ef0d8',
+                      fontWeight: 600,
+                      fontSize: '0.78rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <CheckCircle size={14} />
+                    <span>已添加到行程页 · 点击前往查看 →</span>
+                  </button>
+                )}
+
                 {!isBooked ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <button
@@ -2305,10 +2855,14 @@ export const AIPortalPage = () => {
             display: 'flex',
             justifyContent: 'center',
             alignItems: 'center',
-            fontSize: '1.2rem',
+            overflow: 'hidden',
             boxShadow: '0 0 8px rgba(226,181,83,0.3)'
           }}>
-            <User size={21} />
+            <img
+              src={currentUser?.avatar || '/assets/avatars/wizard.webp'}
+              alt="我的头像"
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
           </div>
         )}
 
@@ -2361,14 +2915,37 @@ export const AIPortalPage = () => {
       }}>
         <div className="ai-portal-header-row" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="打开历史对话与长期记忆侧边栏"
+            title="历史对话与长期记忆"
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '10px',
+              background: 'rgba(255, 255, 255, 0.05)',
+              border: '1px solid rgba(212, 175, 55, 0.25)',
+              color: '#f5dc93',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              padding: 0,
+              flexShrink: 0
+            }}
+          >
+            <Menu size={17} />
+          </button>
+          <button
             onClick={() => navigate('/')}
             style={{
               background: 'none', border: 'none', color: theme.color,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', padding: 0, marginRight: '4px'
+              cursor: 'pointer', padding: 0, marginRight: '2px'
             }}
+            aria-label="返回首页"
           >
-            <ChevronLeft size={24} />
+            <ChevronLeft size={22} />
           </button>
           <span className="ai-brand-symbol"><Sparkles size={18} /></span>
           <div>
@@ -2446,15 +3023,30 @@ export const AIPortalPage = () => {
         </div>
       </div>
 
-      {/* 中部滚动聊天视窗 */}
-      <div style={{
-        flex: 1,
-        overflowY: 'auto',
-        padding: '20px 16px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '4px'
-      }} className="ai-conversation-scroll no-scrollbar">
+      {/* 中部滚动聊天视窗（支持整屏拖放图片） */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDraggingImage) setIsDraggingImage(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDraggingImage(false);
+          }
+        }}
+        onDrop={handleChatDrop}
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '20px 16px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '4px',
+          outline: isDraggingImage ? '2px dashed rgba(216,180,108,0.65)' : 'none',
+          outlineOffset: '-8px'
+        }}
+        className="ai-conversation-scroll no-scrollbar"
+      >
 
         {/* ========================================================
             1. EMPTY LANDING STATE: 完美的 AI 主视觉 (完全参考“漫旅”项目的极奢风格)
@@ -2701,9 +3293,10 @@ export const AIPortalPage = () => {
               {/* 真实输入框 */}
               <input
                 type="text"
-                placeholder="告诉玄途：和谁、何时、在哪里、想怎样度过…"
+                placeholder={isDraggingImage ? '松开鼠标即可上传图片…' : pendingImage ? '已附带图片，补充你想问的问题…' : '告诉玄途，或直接拖拽 / Ctrl+V 粘贴图片…'}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
+                onPaste={handleChatPaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     handleSendMessage();
@@ -2720,21 +3313,45 @@ export const AIPortalPage = () => {
                 }}
               />
 
+              {/* 上传图片按钮（支持群聊截图/种草图/塔罗牌视觉理解） */}
+              <button
+                type="button"
+                aria-label="上传图片"
+                title="上传群聊截图、种草图或塔罗牌"
+                onClick={() => imageInputRef.current?.click()}
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '50%',
+                  background: pendingImage ? 'rgba(216,180,108,0.2)' : 'rgba(255,255,255,0.06)',
+                  border: pendingImage ? '1px solid #d8b46c' : '1px solid rgba(255,255,255,0.1)',
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  color: pendingImage ? '#f2d592' : '#c5cedd',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  marginRight: '6px'
+                }}
+              >
+                <ImagePlus size={16} />
+              </button>
+
               {/* 右侧圆圈发送箭头按钮 */}
               <button
-                disabled={isLoading || !inputValue.trim()}
+                disabled={isLoading || (!inputValue.trim() && !pendingImage)}
                 onClick={() => handleSendMessage()}
                 style={{
                   width: '34px',
                   height: '34px',
                   borderRadius: '50%',
-                  background: inputValue.trim() ? `linear-gradient(135deg, ${theme.color}, ${theme.accent})` : 'rgba(255,255,255,0.06)',
+                  background: (inputValue.trim() || pendingImage) ? `linear-gradient(135deg, ${theme.color}, ${theme.accent})` : 'rgba(255,255,255,0.06)',
                   border: 'none',
                   display: 'flex',
                   justifyContent: 'center',
                   alignItems: 'center',
-                  color: inputValue.trim() ? '#000' : 'rgba(255,255,255,0.3)',
-                  cursor: inputValue.trim() ? 'pointer' : 'default',
+                  color: (inputValue.trim() || pendingImage) ? '#000' : 'rgba(255,255,255,0.3)',
+                  cursor: (inputValue.trim() || pendingImage) ? 'pointer' : 'default',
                   transition: 'all 0.2s',
                   flexShrink: 0,
                   outline: 'none'
@@ -2743,6 +3360,26 @@ export const AIPortalPage = () => {
                 <ChevronRight size={18} />
               </button>
             </div>
+
+            {pendingImage && (
+              <div style={{ marginTop: '10px', display: 'flex' }}>
+                <div style={{ position: 'relative', display: 'inline-block' }}>
+                  <img
+                    src={pendingImage}
+                    alt="待发送图片预览"
+                    style={{ width: '54px', height: '54px', borderRadius: '10px', objectFit: 'cover', display: 'block', border: '1px solid rgba(255,255,255,0.16)' }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="移除图片"
+                    onClick={() => setPendingImage(null)}
+                    style={{ position: 'absolute', top: '-6px', right: '-6px', width: '20px', height: '20px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: '#141824', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+            )}
 
           </div>
         )}
@@ -2757,6 +3394,15 @@ export const AIPortalPage = () => {
         <div ref={messagesEndRef} />
       </div>
 
+      {/* 隐藏图片选择器 */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleImageFileSelect}
+      />
+
       {/* 底部固定聊天输入底槽 (当用户已经开启对话后才显示) */}
       <AnimatePresence>
         {hasUserMessages && (
@@ -2764,66 +3410,122 @@ export const AIPortalPage = () => {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isDraggingImage) setIsDraggingImage(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDraggingImage(false);
+              }
+            }}
+            onDrop={handleChatDrop}
             style={{
-              padding: '12px 16px 16px 16px',
-              marginBottom: '0px', // No nav bar anymore
-              borderTop: '1px solid rgba(255,255,255,0.05)',
-              background: 'rgba(9, 7, 12, 0.95)',
+              padding: '10px 14px 14px 14px',
+              marginBottom: '0px',
+              borderTop: isDraggingImage ? '1.5px dashed #d8b46c' : '1px solid rgba(255,255,255,0.06)',
+              background: isDraggingImage ? 'rgba(24, 28, 42, 0.98)' : 'rgba(9, 7, 12, 0.96)',
               boxShadow: '0 -4px 20px rgba(0,0,0,0.5)',
               display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
+              flexDirection: 'column',
+              gap: '8px',
               zIndex: 100
             }}
           >
-            <textarea
-              placeholder="继续补充需求，或告诉玄途怎样调整行程…"
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendMessage();
-                }
-              }}
-              rows={1}
-              style={{
-                flex: 1,
-                background: 'rgba(0,0,0,0.5)',
-                border: '1px solid var(--pixel-border-color)',
-                color: '#fff',
-                padding: '12px 14px',
-                fontSize: '0.8rem',
-                outline: 'none',
-                fontFamily: 'var(--font-main)',
-                resize: 'none',
-                boxShadow: 'inset 2px 2px 0 rgba(0,0,0,0.3)',
-                borderRadius: '0px',
-                maxHeight: '80px',
-                lineHeight: '1.4'
-              }}
-            />
+            {pendingImage && (
+              <div style={{ display: 'flex', paddingLeft: '2px' }}>
+                <div style={{ position: 'relative', display: 'inline-block' }}>
+                  <img
+                    src={pendingImage}
+                    alt="待发送图片预览"
+                    style={{ width: '50px', height: '50px', borderRadius: '9px', objectFit: 'cover', display: 'block', border: '1px solid rgba(255,255,255,0.16)' }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="移除图片"
+                    onClick={() => setPendingImage(null)}
+                    style={{ position: 'absolute', top: '-6px', right: '-6px', width: '20px', height: '20px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: '#141824', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+            )}
 
-            <button
-              className="btn btn-primary"
-              disabled={isLoading || !inputValue.trim()}
-              onClick={() => handleSendMessage()}
-              style={{
-                padding: '12px',
-                background: inputValue.trim() ? `linear-gradient(45deg, ${theme.color}, ${theme.accent})` : '#333',
-                border: 'none',
-                color: inputValue.trim() ? '#000' : '#888',
-                boxShadow: inputValue.trim() ? `0 2px 0px rgba(0,0,0,0.4)` : 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '0px',
-                cursor: inputValue.trim() ? 'pointer' : 'default',
-                outline: 'none'
-              }}
-            >
-              <Send size={16} />
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}>
+              <button
+                type="button"
+                aria-label="上传图片"
+                title="上传群聊截图、种草图或塔罗牌"
+                onClick={() => imageInputRef.current?.click()}
+                style={{
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '10px',
+                  background: pendingImage ? 'rgba(216,180,108,0.2)' : 'rgba(255,255,255,0.06)',
+                  border: pendingImage ? '1px solid #d8b46c' : '1px solid rgba(255,255,255,0.12)',
+                  color: pendingImage ? '#f2d592' : '#cfd7e5',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                <ImagePlus size={18} />
+              </button>
+
+              <textarea
+                placeholder={isDraggingImage ? '松开鼠标即可上传图片…' : pendingImage ? '补充想问的问题，或直接发送识图…' : '继续补充需求，或拖拽 / Ctrl+V 粘贴群聊截图…'}
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onPaste={handleChatPaste}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
+                rows={1}
+                style={{
+                  flex: 1,
+                  background: 'rgba(0,0,0,0.5)',
+                  border: '1px solid var(--pixel-border-color)',
+                  color: '#fff',
+                  padding: '11px 13px',
+                  fontSize: '0.8rem',
+                  outline: 'none',
+                  fontFamily: 'var(--font-main)',
+                  resize: 'none',
+                  boxShadow: 'inset 2px 2px 0 rgba(0,0,0,0.3)',
+                  borderRadius: '10px',
+                  maxHeight: '80px',
+                  lineHeight: '1.4'
+                }}
+              />
+
+              <button
+                className="btn btn-primary"
+                disabled={isLoading || (!inputValue.trim() && !pendingImage)}
+                onClick={() => handleSendMessage()}
+                style={{
+                  padding: '11px 13px',
+                  background: (inputValue.trim() || pendingImage) ? `linear-gradient(45deg, ${theme.color}, ${theme.accent})` : '#333',
+                  border: 'none',
+                  color: (inputValue.trim() || pendingImage) ? '#000' : '#888',
+                  boxShadow: (inputValue.trim() || pendingImage) ? `0 2px 0px rgba(0,0,0,0.4)` : 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '10px',
+                  cursor: (inputValue.trim() || pendingImage) ? 'pointer' : 'default',
+                  outline: 'none',
+                  flexShrink: 0
+                }}
+              >
+                <Send size={16} />
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -3020,6 +3722,17 @@ export const AIPortalPage = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* 豆包同款左侧历史对话与长期记忆抽屉 */}
+      <ChatHistoryDrawer
+        open={drawerOpen}
+        activeSessionId={activeSessionId}
+        sessions={sessions}
+        onClose={() => setDrawerOpen(false)}
+        onSelectSession={(id) => void handleSelectHistorySession(id)}
+        onNewChat={handleStartNewSession}
+        onRefreshSessions={fetchChatSessions}
+      />
 
     </div>
   );

@@ -1,9 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
-import { Bike, ChevronRight, Download, Info, Map, MapPin, Navigation, Orbit, Palette, PhoneCall, QrCode, RefreshCw, Share2, ShieldCheck, ShoppingBag, Sparkles, UserRound, Wand2 } from 'lucide-react';
+import { Bike, ChevronRight, CloudRain, Download, Info, Map, MapPin, Navigation, Orbit, Palette, PhoneCall, QrCode, RefreshCw, Share2, ShieldCheck, ShoppingBag, Sparkles, Sun, UserRound, Wand2 } from 'lucide-react';
 import AMapLoader from '@amap/amap-jsapi-loader';
-import html2canvas from 'html2canvas';
 import { track } from "@vercel/analytics";
 import {
   getLatestJointPlan,
@@ -11,6 +10,8 @@ import {
   type JointPlanResult,
   type ActivityEvent
 } from '../store';
+import { HarmonizerPanel } from '../components/HarmonizerPanel';
+import { LuxurySharePoster } from '../components/LuxurySharePoster';
 
 export const PlanResultPage = () => {
   const navigate = useNavigate();
@@ -243,7 +244,8 @@ export const PlanResultPage = () => {
 
         setCaptureProgress('🖼️ 正在捕捉结界信标与命盘...');
 
-        // 渲染成 Canvas，设置 scale 为 2 以确保超高清像素画画风不模糊
+        // 渲染成 Canvas，按需动态加载 html2canvas 减小首包体积
+        const { default: html2canvas } = await import('html2canvas');
         const canvas = await html2canvas(shareElement, {
           useCORS: true,
           allowTaint: false,
@@ -287,17 +289,79 @@ export const PlanResultPage = () => {
         </div>
 
 
-        {/* 顶部契约文书 scroll layout */}
-        <div style={{ textAlign: 'center', marginBottom: '24px' }}>
-          <span style={{ fontSize: '0.65rem', color: 'var(--primary)', border: '1px solid var(--primary)', padding: '2px 8px', letterSpacing: '0.1em' }}>
-            XUANTU AGENT · ITINERARY
-          </span>
-          <h2 className="font-mystic" style={{ color: 'var(--primary)', margin: '8px 0', fontSize: '1.5rem' }}>
+        {/* 顶部无框排版（克制通透，去掉多余外框与胶囊） */}
+        <header className="plan-editorial-header">
+          <div className="plan-editorial-kicker">XUANTU · ITINERARY</div>
+          <h2 className="font-mystic plan-editorial-title">
             玄途为你规划的今日行程
           </h2>
-          <p className="xuantu-result-subtitle">玄学推演 · 真实地点 · 可执行路线</p>
+          <p className="plan-editorial-sub">
+            跨信仰调和 · 真实地点 · 气象适配
+          </p>
+        </header>
 
-        </div>
+        {/* 🧭 行程路线预览 - 置顶展示 */}
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          style={{ marginBottom: '24px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', padding: '0 2px' }}>
+            <span style={{ fontSize: '0.82rem', color: 'var(--primary)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Map size={16} /> 行程路线预览
+            </span>
+            <span style={{ fontSize: '0.72rem', color: '#9da8bc' }}>共 {plan.itinerary.length} 个行程节点</span>
+          </div>
+
+          <div
+            id="covenant-mini-map"
+            style={{
+              width: '100%',
+              height: '240px',
+              background: '#141822',
+              position: 'relative',
+              border: '1.5px solid rgba(216, 180, 108, 0.55)',
+              boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+              borderRadius: '14px',
+              overflow: 'hidden'
+            }}
+          />
+
+          {plan.weatherInfo && (
+            <div
+              style={{
+                marginTop: '10px',
+                padding: '10px 14px',
+                borderRadius: '12px',
+                background: plan.weatherInfo.isRainy
+                  ? 'rgba(120, 183, 255, 0.12)'
+                  : 'rgba(216, 180, 108, 0.1)',
+                border: `1px solid ${plan.weatherInfo.isRainy ? 'rgba(120, 183, 255, 0.34)' : 'rgba(216, 180, 108, 0.3)'}`,
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '10px',
+              }}
+            >
+              <span
+                style={{
+                  color: plan.weatherInfo.isRainy ? '#78b7ff' : '#f2d592',
+                  marginTop: '2px',
+                  flexShrink: 0,
+                }}
+              >
+                {plan.weatherInfo.isRainy ? <CloudRain size={16} /> : <Sun size={16} />}
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f5efe4', lineHeight: 1.4 }}>
+                  {plan.weatherInfo.summary}
+                </div>
+                <div style={{ fontSize: '0.73rem', color: '#aeb8ca', marginTop: '2px', lineHeight: 1.45 }}>
+                  {plan.weatherInfo.advice}
+                </div>
+              </div>
+            </div>
+          )}
+        </motion.div>
 
         {/* 判词 - 无框，直接展示在背景上，大号斜体 */}
         <motion.div
@@ -323,32 +387,8 @@ export const PlanResultPage = () => {
           </p>
         </motion.div>
 
-        {/* 🧭 微缩时空地图 - 无外框，仅地图本身有精致金框 */}
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          style={{ marginBottom: '32px', padding: '0 8px' }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <span style={{ fontSize: '0.65rem', color: 'var(--primary)', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <Map size={15} /> 行程路线预览
-            </span>
-            <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)' }}>共 {plan.itinerary.length} 个行程节点</span>
-          </div>
-
-          <div
-            id="covenant-mini-map"
-            style={{
-              width: '100%',
-              height: '160px',
-              background: '#1c1714',
-              position: 'relative',
-              border: '2px solid var(--primary)',
-              boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
-              borderRadius: '2px'
-            }}
-          />
-        </motion.div>
+        {/* 跨信仰群体调和报告 & 一程多译专属说服卡 */}
+        <HarmonizerPanel plan={plan} />
 
       {/* 核心 Timeline 时空行程安排 */}
       <h3 className="font-mystic" style={{ color: '#fff', fontSize: '1.1rem', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -389,22 +429,23 @@ export const PlanResultPage = () => {
                 </div>
 
                 {isTransit ? (
-                  /* 交通/时空流转卡片 */
+                  /* 精简真实路程胶囊（高德实测耗时） */
                   <div
-                    className="pixel-panel"
                     style={{
-                      padding: '12px 16px',
-                      background: 'rgba(255,255,255,0.02)',
-                      borderStyle: 'dashed',
-                      borderColor: 'rgba(226, 181, 83, 0.2)'
+                      padding: '10px 14px',
+                      borderRadius: '12px',
+                      background: 'rgba(120, 183, 255, 0.08)',
+                      border: '1px solid rgba(120, 183, 255, 0.24)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px'
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.65rem', color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>{event.timeSlot}</span>
-                      <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)' }}>时空流转</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '0.8rem', color: '#e9f2ff', fontWeight: 600 }}>{event.activityName}</span>
+                      <span style={{ fontSize: '0.7rem', color: '#8bbcf5', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>{event.timeSlot}</span>
                     </div>
-                    <h4 style={{ color: '#fff', fontSize: '0.9rem', margin: '4px 0 0 0' }} className="font-mystic">{event.activityName}</h4>
-                    <p style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', margin: '6px 0 0 0', lineHeight: '1.4', textAlign: 'left' }}>
+                    <p style={{ fontSize: '0.73rem', color: '#9fb2cc', margin: 0, lineHeight: 1.45, textAlign: 'left' }}>
                       {event.mysticReasoning}
                     </p>
                   </div>
@@ -793,32 +834,8 @@ export const PlanResultPage = () => {
         </div>
       )}
 
-      {/* 一键分享整个页面的长图按钮 - 截图时隐藏 */}
-      {!isCapturing && (
-        <div style={{ marginBottom: '32px' }}>
-          <button
-            className="btn btn-primary"
-            onClick={handleShareLongImage}
-            style={{
-              width: '100%',
-              padding: '14px',
-              fontSize: '0.9rem',
-              background: 'linear-gradient(45deg, #FFD000, #FFA500)',
-              border: 'none',
-              color: '#000',
-              fontWeight: 'bold',
-              fontFamily: 'var(--font-mystic)',
-              boxShadow: '0 4px 0px #805c19',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px'
-            }}
-          >
-            <Share2 size={16} /> 一键生成“完整行程命运契约分享图卡”
-          </button>
-        </div>
-      )}
+      {/* 炫耀级 9:16 奢华行程分享海报激励模块 */}
+      {!isCapturing && <LuxurySharePoster plan={plan} />}
 
       {/* 截图专属精致页脚 - 仅在生成截图时显示 */}
       {isCapturing && (

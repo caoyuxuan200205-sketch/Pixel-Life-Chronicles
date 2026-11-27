@@ -17,6 +17,10 @@ server/dist/
 # Logs
 logs
 *.log
+*.jsonl
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 npm-debug.log*
 yarn-debug.log*
 

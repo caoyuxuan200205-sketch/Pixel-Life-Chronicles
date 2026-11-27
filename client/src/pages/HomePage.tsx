@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Calendar, Clock, Coins, Compass, Heart, Info, MapPin, MessageCircleMore, Orbit, Plus, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, User as UserIcon, UsersRound, Wand2, Briefcase } from 'lucide-react';
+import { Calendar, Clock, Coins, Compass, Heart, ImagePlus, Info, MapPin, MessageCircleMore, Orbit, Plus, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, User as UserIcon, UsersRound, Wand2, Briefcase, X } from 'lucide-react';
 import AMapLoader from '@amap/amap-jsapi-loader';
 import { useNavigate } from 'react-router-dom';
 import { track } from "@vercel/analytics";
@@ -8,12 +8,16 @@ import {
   getCurrentUser,
   saveJointPlan,
   getBoundMembers,
+  BELIEF_META,
+  MBTI_TYPES,
+  type BeliefSystem,
   type POIData,
   type GroupMember,
   type BoundMember,
   TAROT_CARDS
 } from '../store';
 import { MOOD_TAGS } from '../services/ai';
+import { compressImageFile, extractImageFromDataTransfer } from '../lib/imageUtils';
 
 const RPG_AVATARS = ['🧙‍♂️', '🧝‍♀️', '🧛‍♂️', '🤺', '🤠', '🧚‍♀️', '🧜‍♂️', '👸'];
 const TRIP_SCENARIOS = [
@@ -21,6 +25,27 @@ const TRIP_SCENARIOS = [
   '按命理帮我挑机票和酒店',
   '这件犹豫很久的事，该怎么选？'
 ];
+
+// 独立计时器组件，避免 loading 期间每 30ms 触发整个 1500 行 HomePage 重渲染
+const ElapsedTimer = ({ running }: { running: boolean }) => {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!running) {
+      setElapsed(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      setElapsed((Date.now() - start) / 1000);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [running]);
+  return (
+    <strong style={{ color: 'var(--primary)', fontFamily: 'monospace', fontSize: '0.85rem' }}>
+      {elapsed.toFixed(1)}s
+    </strong>
+  );
+};
 
 export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' }) => {
   const navigate = useNavigate();
@@ -50,6 +75,37 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
   const [timeBudget, setTimeBudget] = useState(4);
   const [distanceBudget, setDistanceBudget] = useState(8);
   const [tripWish, setTripWish] = useState('');
+  const [landingImage, setLandingImage] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const landingImageInputRef = useRef<HTMLInputElement>(null);
+
+  const attachLandingImage = async (file: File | null) => {
+    if (!file) return;
+    const compressed = await compressImageFile(file);
+    if (compressed) setLandingImage(compressed);
+  };
+
+  const handleLandingImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    void attachLandingImage(file);
+  };
+
+  const handleLandingDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingImage(false);
+    const file = extractImageFromDataTransfer(e.dataTransfer);
+    void attachLandingImage(file);
+  };
+
+  const handleLandingPaste = (e: React.ClipboardEvent) => {
+    const file = extractImageFromDataTransfer(e.clipboardData);
+    if (file) {
+      e.preventDefault();
+      void attachLandingImage(file);
+    }
+  };
 
   // 5. 自定义出发时空 (免定位)
   const [useCustomDeparture, setUseCustomDeparture] = useState(false);
@@ -85,7 +141,9 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
           birthTime: bm.baziInfo.birthTime,
           birthPlace: bm.baziInfo.birthPlace,
           queryType: 'travel'
-        } : undefined
+        } : undefined,
+        mbtiInfo: bm.divinationMethod === 'mbti' ? (bm.mbtiInfo || { type: 'INFP', socialBattery: 'medium' }) : undefined,
+        rationalInfo: bm.divinationMethod === 'rational' ? (bm.rationalInfo || { budgetPerPerson: 150, maxDriveMinutes: 40, priority: 'rating' }) : undefined,
       };
       setMembers(prev => [...prev, newMember]);
     }
@@ -105,8 +163,6 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
 
   // 3. 召唤状态与加载跑马灯 (LangGraph 智能流控)
   const [loading, setLoading] = useState(false);
-  const [elapsedTime, setElapsedTime] = useState(0.00);
-  const [startTime, setStartTime] = useState(0);
   const [activeLogs, setActiveLogs] = useState<string[]>([]);
   
   interface GraphNode {
@@ -131,23 +187,6 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
       navigate('/auth', { replace: true });
     }
   }, [currentUser, navigate]);
-
-  // 计时器：计算已耗时与模拟实时控制台日志
-  useEffect(() => {
-    let timer: any;
-    if (loading) {
-      const start = Date.now();
-      setStartTime(start);
-      setElapsedTime(0);
-      timer = setInterval(() => {
-        const diff = (Date.now() - start) / 1000;
-        setElapsedTime(diff);
-      }, 30);
-    } else {
-      setElapsedTime(0);
-    }
-    return () => clearInterval(timer);
-  }, [loading]);
 
   // 添加成员
   const addMember = () => {
@@ -186,13 +225,25 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
       members.map((m) => {
         if (m.id === id) {
           const newMember = { ...m, ...updates };
-          // 如果切回八字但没有八字数据，则赋初值
           if (updates.divinationMethod === 'bazi' && !newMember.baziInfo) {
             newMember.baziInfo = {
               birthDate: '1998-06-15',
               birthTime: '12:00',
               birthPlace: '杭州',
               queryType: 'travel'
+            };
+          }
+          if (updates.divinationMethod === 'mbti' && !newMember.mbtiInfo) {
+            newMember.mbtiInfo = {
+              type: 'INFP',
+              socialBattery: 'medium'
+            };
+          }
+          if (updates.divinationMethod === 'rational' && !newMember.rationalInfo) {
+            newMember.rationalInfo = {
+              budgetPerPerson: 150,
+              maxDriveMinutes: 40,
+              priority: 'rating'
             };
           }
           return newMember;
@@ -386,8 +437,9 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
             pois: realPois,
             timeBudget,
             tripWish: tripWish.trim(),
+            city: localStorage.getItem('user_current_city') || (useCustomDeparture ? customAddress.trim() : ''),
             startTime: useCustomDeparture ? customTime : '14:00',
-            startDate: useCustomDeparture ? customDate : undefined
+            startDate: customDate
           })
         },
         (chunkText) => {
@@ -460,15 +512,83 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
         <h1>让玄学，<br />帮你决定<span>任何悬而未决的事情</span></h1>
         <p className="xuantu-hero-copy">从去哪、何时出发，到挑选航班、酒店和门票；<br />也可以问那些迟迟拿不定主意的事。<br />玄途会结合命理给出判断，并继续帮你把决定落地。</p>
 
-        <div className="xuantu-intent-card">
-          <label htmlFor="trip-wish">有什么悬而未决，问玄途</label>
+        <div
+          className="xuantu-intent-card"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDraggingImage) setIsDraggingImage(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingImage(false);
+            }
+          }}
+          onDrop={handleLandingDrop}
+          style={isDraggingImage ? {
+            borderColor: '#d8b46c',
+            boxShadow: '0 0 0 2px rgba(216,180,108,0.28), 0 12px 32px rgba(0,0,0,0.45)',
+            transition: 'all 0.15s ease'
+          } : undefined}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+            <label htmlFor="trip-wish" style={{ margin: 0 }}>
+              {isDraggingImage ? '松开鼠标即可上传图片' : '有什么悬而未决，问玄途'}
+            </label>
+            <button
+              type="button"
+              onClick={() => landingImageInputRef.current?.click()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '5px 10px',
+                borderRadius: '999px',
+                background: landingImage ? 'rgba(216,180,108,0.18)' : 'rgba(255,255,255,0.06)',
+                border: `1px solid ${landingImage ? 'rgba(216,180,108,0.5)' : 'rgba(255,255,255,0.14)'}`,
+                color: landingImage ? '#f2d592' : '#cfd7e5',
+                fontSize: '0.72rem',
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              <ImagePlus size={14} />
+              <span>{landingImage ? '更换图片' : '上传图片'}</span>
+            </button>
+            <input
+              ref={landingImageInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleLandingImageSelect}
+            />
+          </div>
           <textarea
             id="trip-wish"
             value={tripWish}
             onChange={(event) => setTripWish(event.target.value)}
-            placeholder="例如：下周哪天去成都更顺？帮我挑航班和酒店；这份工作要不要接；今晚适合见他吗……"
+            onPaste={handleLandingPaste}
+            placeholder={landingImage ? '已附带图片，可补充想问的问题（不填也可直接发图识图）…' : '例如：下周哪天去成都更顺？也可以直接拖拽或 Ctrl+V 粘贴群聊/种草截图…'}
             rows={3}
           />
+          {landingImage && (
+            <div style={{ marginTop: '10px', display: 'flex' }}>
+              <div style={{ position: 'relative', display: 'inline-block' }}>
+                <img
+                  src={landingImage}
+                  alt="待分析图片"
+                  style={{ width: '56px', height: '56px', borderRadius: '10px', objectFit: 'cover', display: 'block', border: '1px solid rgba(255,255,255,0.16)' }}
+                />
+                <button
+                  type="button"
+                  aria-label="移除图片"
+                  onClick={() => setLandingImage(null)}
+                  style={{ position: 'absolute', top: '-6px', right: '-6px', width: '20px', height: '20px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: '#141824', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="xuantu-scenario-list" aria-label="向玄途提问示例">
             {TRIP_SCENARIOS.map((scenario) => (
               <button type="button" key={scenario} onClick={() => setTripWish(scenario)}>
@@ -479,15 +599,26 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
           <button
             type="button"
             className="xuantu-chat-cta"
-            disabled={!tripWish.trim()}
             onClick={() => {
-              if (!tripWish.trim()) return;
-              sessionStorage.setItem('xuantu_initial_prompt', tripWish.trim());
-              sessionStorage.setItem('xuantu_auto_send', '1');
+              const hasContent = Boolean(tripWish.trim() || landingImage);
+              if (hasContent) {
+                const prompt = tripWish.trim() || '请帮我看看这张图，结合同行人偏好给出建议';
+                sessionStorage.setItem('xuantu_initial_prompt', prompt);
+                if (landingImage) {
+                  sessionStorage.setItem('xuantu_initial_image', landingImage);
+                } else {
+                  sessionStorage.removeItem('xuantu_initial_image');
+                }
+                sessionStorage.setItem('xuantu_auto_send', '1');
+              } else {
+                sessionStorage.removeItem('xuantu_initial_prompt');
+                sessionStorage.removeItem('xuantu_initial_image');
+                sessionStorage.removeItem('xuantu_auto_send');
+              }
               navigate('/ai');
             }}
           >
-            <MessageCircleMore size={16} /> 问玄途 AI
+            <MessageCircleMore size={16} /> {tripWish.trim() || landingImage ? '问玄途 AI' : '进入玄途 AI 对话'}
           </button>
           <div className="xuantu-planner-link">
             <span>已有明确行程，想精确设置？</span>
@@ -756,14 +887,15 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
                   </div>
 
                   <span style={{
-                    fontSize: '0.55rem',
-                    background: isSelected ? 'rgba(255,208,0,0.15)' : 'rgba(255,255,255,0.05)',
-                    color: isSelected ? 'var(--primary)' : 'var(--text-muted)',
-                    padding: '2px 6px',
-                    border: '1px solid rgba(255,255,255,0.05)',
-                    borderRadius: '2px'
+                    fontSize: '0.68rem',
+                    background: isSelected ? 'rgba(216,180,108,0.16)' : 'rgba(255,255,255,0.06)',
+                    color: BELIEF_META[bm.divinationMethod]?.accent || 'var(--text-muted)',
+                    padding: '2px 7px',
+                    border: `1px solid ${isSelected ? 'rgba(216,180,108,0.35)' : 'rgba(255,255,255,0.08)'}`,
+                    borderRadius: '999px',
+                    whiteSpace: 'nowrap'
                   }}>
-                    {tagLabels[bm.relationTag]}
+                    {BELIEF_META[bm.divinationMethod]?.shortLabel || tagLabels[bm.relationTag]}
                   </span>
                 </motion.div>
               );
@@ -829,22 +961,27 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
               )}
             </div>
 
-            {/* 选择玄学偏好 */}
-            <div style={{ display: 'flex', background: 'rgba(0,0,0,0.3)', padding: '4px', marginBottom: '16px', border: '1px solid rgba(255,255,255,0.05)' }}>
-              <button
-                className={`btn ${member.divinationMethod === 'tarot' ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => updateMember(member.id, { divinationMethod: 'tarot' })}
-                style={{ flex: 1, padding: '6px', fontSize: '0.75rem', textTransform: 'none' }}
-              >
-                <Sparkles size={15} /> 西方塔罗 (情绪调治)
-              </button>
-              <button
-                className={`btn ${member.divinationMethod === 'bazi' ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => updateMember(member.id, { divinationMethod: 'bazi' })}
-                style={{ flex: 1, padding: '6px', fontSize: '0.75rem', textTransform: 'none' }}
-              >
-                <Orbit size={15} /> 东方八字 (时空命理)
-              </button>
+            {/* 选择决策信仰体系（四大体系：八字 / 塔罗 / MBTI / 唯物科学） */}
+            <div className="belief-selector-grid">
+              {(['bazi', 'tarot', 'mbti', 'rational'] as BeliefSystem[]).map((sys) => {
+                const meta = BELIEF_META[sys];
+                const active = member.divinationMethod === sys;
+                return (
+                  <button
+                    key={sys}
+                    type="button"
+                    className={`belief-pill ${active ? 'is-active' : ''}`}
+                    style={{ '--belief-accent': meta.accent } as React.CSSProperties}
+                    onClick={() => updateMember(member.id, { divinationMethod: sys })}
+                  >
+                    <span className="belief-pill-dot" aria-hidden="true" />
+                    <span className="belief-pill-main">
+                      <span className="belief-pill-title">{meta.label}</span>
+                      <span className="belief-pill-sub">{meta.badge}</span>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             {/* 条件配置区 */}
@@ -1187,6 +1324,113 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
                   )}
                 </div>
               </div>
+            ) : member.divinationMethod === 'mbti' ? (
+              // MBTI 性格节奏配置区
+              <div className="belief-config-box">
+                <div className="belief-field-label">选择人格类型（控制行程松弛度与人流密度）</div>
+                <div className="mbti-grid">
+                  {MBTI_TYPES.map((t) => {
+                    const active = (member.mbtiInfo?.type || 'INFP') === t;
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        className={`mbti-chip ${active ? 'is-active' : ''}`}
+                        onClick={() => updateMember(member.id, {
+                          mbtiInfo: { type: t, socialBattery: member.mbtiInfo?.socialBattery || 'medium' }
+                        })}
+                      >
+                        {t}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="belief-field-label" style={{ marginTop: '12px' }}>今日社交电量</div>
+                <div className="belief-segment-row">
+                  {([
+                    { id: 'low', label: '低电量 · 偏清静' },
+                    { id: 'medium', label: '中等 · 动静皆宜' },
+                    { id: 'high', label: '满电 · 爱热闹' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`belief-segment-btn ${(member.mbtiInfo?.socialBattery || 'medium') === opt.id ? 'is-active' : ''}`}
+                      onClick={() => updateMember(member.id, {
+                        mbtiInfo: { type: member.mbtiInfo?.type || 'INFP', socialBattery: opt.id }
+                      })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : member.divinationMethod === 'rational' ? (
+              // 唯物科学派配置区
+              <div className="belief-config-box">
+                <div className="rational-metrics-row">
+                  <div className="rational-metric-col">
+                    <label className="belief-field-label">人均预算上限 (元)</label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={2000}
+                      step={10}
+                      value={member.rationalInfo?.budgetPerPerson ?? 150}
+                      onChange={(e) => updateMember(member.id, {
+                        rationalInfo: {
+                          budgetPerPerson: Number(e.target.value) || 150,
+                          maxDriveMinutes: member.rationalInfo?.maxDriveMinutes ?? 40,
+                          priority: member.rationalInfo?.priority || 'rating'
+                        }
+                      })}
+                      className="bazi-input"
+                    />
+                  </div>
+                  <div className="rational-metric-col">
+                    <label className="belief-field-label">单程车程底线 (分钟)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={180}
+                      step={5}
+                      value={member.rationalInfo?.maxDriveMinutes ?? 40}
+                      onChange={(e) => updateMember(member.id, {
+                        rationalInfo: {
+                          budgetPerPerson: member.rationalInfo?.budgetPerPerson ?? 150,
+                          maxDriveMinutes: Number(e.target.value) || 40,
+                          priority: member.rationalInfo?.priority || 'rating'
+                        }
+                      })}
+                      className="bazi-input"
+                    />
+                  </div>
+                </div>
+                <div className="belief-field-label" style={{ marginTop: '12px' }}>最看重的客观指标</div>
+                <div className="belief-segment-row belief-segment-2x2">
+                  {([
+                    { id: 'rating', label: '高分口碑 (≥4.6)' },
+                    { id: 'value', label: '极致性价比' },
+                    { id: 'no_queue', label: '免排队不拥挤' },
+                    { id: 'easy_walk', label: '少走路好停车' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`belief-segment-btn ${(member.rationalInfo?.priority || 'rating') === opt.id ? 'is-active' : ''}`}
+                      onClick={() => updateMember(member.id, {
+                        rationalInfo: {
+                          budgetPerPerson: member.rationalInfo?.budgetPerPerson ?? 150,
+                          maxDriveMinutes: member.rationalInfo?.maxDriveMinutes ?? 40,
+                          priority: opt.id
+                        }
+                      })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : (
               // 八字配置：生辰八字输入区
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -1333,7 +1577,7 @@ export const HomePage = ({ mode = 'landing' }: { mode?: 'landing' | 'planner' })
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                 <div>
-                  已耗时: <strong style={{ color: 'var(--primary)', fontFamily: 'monospace', fontSize: '0.85rem' }}>{elapsedTime.toFixed(2)}s</strong>
+                  已耗时: <ElapsedTimer running={loading} />
                 </div>
                 <div>
                   AI内核: <span style={{ color: '#eae3d9' }}>Qwen3.5 (Modelscope)</span>

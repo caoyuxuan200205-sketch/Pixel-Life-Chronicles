@@ -28,26 +28,10 @@ export class TicketToolError extends Error {
   }
 }
 
-function getAIConfig() {
-  const qwenApiKey = process.env.QWEN_API_KEY;
-  if (qwenApiKey && qwenApiKey !== 'YOUR_QWEN_API_KEY_HERE' && qwenApiKey.trim() !== '') {
-    return {
-      apiKey: qwenApiKey.trim(),
-      baseUrl: (process.env.QWEN_BASE_URL || 'https://api-inference.modelscope.cn/v1').trim(),
-      modelId: (process.env.QWEN_ROUTER_MODEL || 'Qwen/Qwen3-8B').trim(),
-    };
-  }
-
-  // Fallback to Doubao
-  return {
-    apiKey: (process.env.DOUBAO_API_KEY || process.env.VITE_DOUBAO_API_KEY || '').trim(),
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: (process.env.DOUBAO_MODEL_ID || process.env.VITE_DOUBAO_MODEL_ID || '').trim(),
-  };
-}
+import { getAIConfig } from '../../lib/llm.js';
 
 export async function extractTicketIntent(userText: string, defaultCity: string) {
-  const { apiKey, baseUrl, modelId } = getAIConfig();
+  const { apiKey, baseUrl, modelId } = getAIConfig('router');
   if (!apiKey) return { isTicketQuery: false, city: defaultCity, query: '' };
 
   try {
@@ -113,6 +97,22 @@ export async function extractTicketIntent(userText: string, defaultCity: string)
   }
 }
 
+let lastWrittenMtToken: string | null = null;
+
+function ensureMeituanConfig(mtToken: string): void {
+  if (lastWrittenMtToken === mtToken) return;
+  const mtConfigDir = path.join(os.homedir(), '.config', 'meituan-travel');
+  if (!fs.existsSync(mtConfigDir)) {
+    fs.mkdirSync(mtConfigDir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(mtConfigDir, 'config.json'), JSON.stringify({ key: mtToken }), 'utf-8');
+  lastWrittenMtToken = mtToken;
+}
+
+function sanitizeCliArg(value: string, maxLen = 80): string {
+  return value.trim().replace(/^-+/, '').slice(0, maxLen);
+}
+
 export async function queryMeituanTravelCLI(
   city: string,
   query: string,
@@ -123,12 +123,7 @@ export async function queryMeituanTravelCLI(
     throw new TicketToolError('票务服务尚未配置', 'NOT_CONFIGURED');
   }
 
-  // 动态注入 config.json 以兼容部署环境
-  const mtConfigDir = path.join(os.homedir(), '.config', 'meituan-travel');
-  if (!fs.existsSync(mtConfigDir)) {
-    fs.mkdirSync(mtConfigDir, { recursive: true });
-  }
-  fs.writeFileSync(path.join(mtConfigDir, 'config.json'), JSON.stringify({ key: mtToken }), 'utf-8');
+  ensureMeituanConfig(mtToken);
 
   let cliEntry: string;
   try {
@@ -137,21 +132,38 @@ export async function queryMeituanTravelCLI(
     throw new TicketToolError('票务查询组件未安装', 'CLI_UNAVAILABLE');
   }
 
-  console.log(`Executing installed Meituan CLI (LangGraph): mttravel "${city}" "${query}"`);
+  const safeCity = sanitizeCliArg(city, 40) || '杭州';
+  const safeQuery = sanitizeCliArg(query, 100);
+  if (!safeQuery) {
+    throw new TicketToolError('缺少有效的票务查询关键词', 'UPSTREAM_ERROR');
+  }
+
+  console.log(`Executing installed Meituan CLI (LangGraph): mttravel "${safeCity}" "${safeQuery}"`);
+
+  // 仅向第三方 CLI 透传最小必要环境变量，避免泄露大模型和数据库密钥
+  const safeEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    APPDATA: process.env.APPDATA,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    SystemRoot: process.env.SystemRoot,
+    NODE_ENV: process.env.NODE_ENV,
+    MEITUAN_RAW_JSON: '1'
+  };
 
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [
       cliEntry,
-      city.trim(),
-      query.trim()
+      safeCity,
+      safeQuery
     ], {
       timeout: 45000,
       maxBuffer: 1024 * 1024 * 5,
       windowsHide: true,
-      env: {
-        ...process.env,
-        MEITUAN_RAW_JSON: '1'
-      }
+      env: safeEnv
     });
 
     if (stderr?.trim()) {

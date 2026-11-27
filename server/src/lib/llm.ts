@@ -1,56 +1,125 @@
 import { ChatOpenAI } from "@langchain/openai";
+import type { Runnable } from "@langchain/core/runnables";
 
-export function getChatModel(): ChatOpenAI {
-  const qwenApiKey = process.env.QWEN_API_KEY;
-  console.log(`[getChatModel] Initializing chat model. QWEN_API_KEY length: ${qwenApiKey?.length || 0}, DOUBAO_API_KEY length: ${process.env.DOUBAO_API_KEY?.length || 0}`);
-  
-  if (qwenApiKey && qwenApiKey !== 'YOUR_QWEN_API_KEY_HERE' && qwenApiKey.trim() !== '') {
-    const qwenModel = (process.env.QWEN_MODEL || 'Qwen/Qwen3.5-35B-A3B').trim();
-    console.log(`[getChatModel] Choosing Qwen. Model ID: ${qwenModel}`);
-    return new ChatOpenAI({
-      apiKey: qwenApiKey.trim(),
-      configuration: {
-        baseURL: (process.env.QWEN_BASE_URL || 'https://api-inference.modelscope.cn/v1').trim(),
-        timeout: 20000, // 增加到 20 秒超时，给予通义千问充足的响应时间
-      },
-      modelName: qwenModel,
-      temperature: 0.7,
-    });
-  }
+export interface AIConfig {
+  provider: 'moyu' | 'qwen' | 'doubao' | 'none';
+  apiKey: string;
+  baseUrl: string;
+  modelId: string;
+  isQwen: boolean;
+}
 
-  // Fallback to Doubao
-  const doubaoApiKey = (process.env.DOUBAO_API_KEY || process.env.VITE_DOUBAO_API_KEY || '').trim();
-  const doubaoModelId = (process.env.DOUBAO_MODEL_ID || process.env.VITE_DOUBAO_MODEL_ID || '').trim();
+let cachedChatModel: Runnable | null = null;
+let cachedRouterModel: Runnable | null = null;
 
-  console.log(`[getChatModel] Falling back to Doubao. Model ID: ${doubaoModelId}`);
+function hasValidKey(key?: string): key is string {
+  const trimmed = (key || '').trim();
+  return Boolean(trimmed && !trimmed.startsWith('YOUR_'));
+}
+
+function getMoyuConfig(): AIConfig | null {
+  if (!hasValidKey(process.env.MOYU_API_KEY)) return null;
+  return {
+    provider: 'moyu',
+    apiKey: process.env.MOYU_API_KEY.trim(),
+    baseUrl: (process.env.MOYU_BASE_URL || 'https://www.moyu.cn/v1').trim(),
+    modelId: (process.env.MOYU_MODEL || 'DeepSeek-V4.1-flash').trim(),
+    isQwen: false,
+  };
+}
+
+function getQwenConfig(role: 'chat' | 'router' = 'chat'): AIConfig | null {
+  if (!hasValidKey(process.env.QWEN_API_KEY)) return null;
+  const modelId = role === 'router'
+    ? (process.env.QWEN_ROUTER_MODEL || 'Qwen/Qwen3-8B').trim()
+    : (process.env.QWEN_MODEL || 'Qwen/Qwen3.5-35B-A3B').trim();
+  return {
+    provider: 'qwen',
+    apiKey: process.env.QWEN_API_KEY.trim(),
+    baseUrl: (process.env.QWEN_BASE_URL || 'https://api-inference.modelscope.cn/v1').trim(),
+    modelId,
+    isQwen: true,
+  };
+}
+
+function getDoubaoConfig(): AIConfig | null {
+  if (!hasValidKey(process.env.DOUBAO_API_KEY) || !hasValidKey(process.env.DOUBAO_MODEL_ID)) return null;
+  return {
+    provider: 'doubao',
+    apiKey: process.env.DOUBAO_API_KEY.trim(),
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    modelId: process.env.DOUBAO_MODEL_ID.trim(),
+    isQwen: false,
+  };
+}
+
+/**
+ * 统一获取当前生效的 LLM 配置（供 SSE 代理与工具节点共用）
+ * 优先级：魔芋 AI (MOYU_API_KEY) -> 魔搭 Qwen (QWEN_API_KEY) -> 豆包 (DOUBAO_API_KEY)
+ */
+export function getAIConfig(role: 'chat' | 'router' = 'chat'): AIConfig {
+  return (
+    getMoyuConfig() ||
+    getQwenConfig(role) ||
+    getDoubaoConfig() || {
+      provider: 'none',
+      apiKey: '',
+      baseUrl: '',
+      modelId: '',
+      isQwen: false,
+    }
+  );
+}
+
+function buildOpenAIModel(cfg: AIConfig, temperature: number, timeout: number, jsonMode = false): ChatOpenAI {
   return new ChatOpenAI({
-    apiKey: doubaoApiKey,
+    apiKey: cfg.apiKey,
     configuration: {
-      baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+      baseURL: cfg.baseUrl,
+      timeout,
     },
-    modelName: doubaoModelId,
-    temperature: 0.7,
+    modelName: cfg.modelId,
+    temperature,
+    maxRetries: 1,
+    streamUsage: true,
+    ...(jsonMode ? { modelKwargs: { response_format: { type: 'json_object' } } } : {}),
   });
 }
-export type LLMType = ChatOpenAI;
 
-export function getRouterModel(): ChatOpenAI {
-  const qwenApiKey = process.env.QWEN_API_KEY;
-  const routerModelName = (process.env.QWEN_ROUTER_MODEL || 'Qwen/Qwen3-8B').trim();
+function buildModelChain(role: 'chat' | 'router', temperature: number, timeout: number, jsonMode = false): Runnable {
+  const configs = [getMoyuConfig(), getQwenConfig(role), getDoubaoConfig()].filter(
+    (c): c is AIConfig => c !== null
+  );
 
-  if (qwenApiKey && qwenApiKey !== 'YOUR_QWEN_API_KEY_HERE' && qwenApiKey.trim() !== '') {
-    console.log(`[getRouterModel] Using lightweight router model: ${routerModelName}`);
-    return new ChatOpenAI({
-      apiKey: qwenApiKey.trim(),
-      configuration: {
-        baseURL: (process.env.QWEN_BASE_URL || 'https://api-inference.modelscope.cn/v1').trim(),
-        timeout: 10000, // Router 需要快速响应，10 秒超时
-      },
-      modelName: routerModelName,
-      temperature: 0.1, // 低温度，确保分类结果稳定
-    });
+  if (configs.length === 0) {
+    throw new Error('未配置可用的大模型 API Key (MOYU_API_KEY / QWEN_API_KEY / DOUBAO_API_KEY)');
   }
 
-  // Fallback: 如果没有配置 Qwen，退回主模型
-  return getChatModel();
+  const [primary, ...fallbacks] = configs;
+  console.log(
+    `[llm:${role}] Primary: ${primary.provider} (${primary.modelId})` +
+      (fallbacks.length > 0 ? `, Fallbacks: ${fallbacks.map((f) => `${f.provider}(${f.modelId})`).join(' -> ')}` : '')
+  );
+
+  const primaryModel = buildOpenAIModel(primary, temperature, timeout, jsonMode);
+  if (fallbacks.length === 0) return primaryModel;
+
+  const fallbackModels = fallbacks.map((cfg) => buildOpenAIModel(cfg, temperature, timeout, jsonMode));
+  return primaryModel.withFallbacks(fallbackModels);
+}
+
+export function getChatModel(): Runnable {
+  if (!cachedChatModel) {
+    cachedChatModel = buildModelChain('chat', 0.7, 45000, false);
+  }
+  return cachedChatModel;
+}
+
+export type LLMType = Runnable;
+
+export function getRouterModel(): Runnable {
+  if (!cachedRouterModel) {
+    cachedRouterModel = buildModelChain('router', 0.1, 10000, true);
+  }
+  return cachedRouterModel;
 }

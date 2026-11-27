@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#21284a"/>
+      <stop offset="68%" stop-color="#111426"/>
+      <stop offset="100%" stop-color="#090b15"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde8a4"/>
+      <stop offset="100%" stop-color="#c99938"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <!-- Moon behind -->
+  <path d="M196 52 A34 34 0 1 0 218 98 A26 26 0 1 1 196 52 Z" fill="#fde8a4" opacity="0.88"/>
+  <circle cx="46" cy="60" r="2.2" fill="#fde8a4" opacity="0.75"/>
+  <circle cx="62" cy="112" r="1.8" fill="#a8c4ff" opacity="0.7"/>
+  <!-- Owl Plump Body -->
+  <ellipse cx="128" cy="166" rx="64" ry="70" fill="#4f4269"/>
+  <ellipse cx="128" cy="184" rx="44" ry="46" fill="#ebe1d5"/>
+  <!-- Feather marks -->
+  <path d="M108 176 Q114 182 120 176 M136 176 Q142 182 148 176 M122 192 Q128 198 134 192" fill="none" stroke="#b5a392" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Ear Tufts -->
+  <polygon points="74,116 68,78 102,98" fill="#3f3357"/>
+  <polygon points="182,116 188,78 154,98" fill="#3f3357"/>
+  <!-- Face Disc -->
+  <circle cx="104" cy="134" r="26" fill="#f3ebe2"/>
+  <circle cx="152" cy="134" r="26" fill="#f3ebe2"/>
+  <!-- Eyes -->
+  <circle cx="104" cy="134" r="11" fill="#1b152b"/>
+  <circle cx="152" cy="134" r="11" fill="#1b152b"/>
+  <circle cx="100" cy="130" r="3.6" fill="#ffffff"/>
+  <circle cx="148" cy="130" r="3.6" fill="#ffffff"/>
+  <circle cx="107" cy="138" r="1.8" fill="#fde8a4"/>
+  <circle cx="155" cy="138" r="1.8" fill="#fde8a4"/>
+  <!-- Round Gold Spectacles -->
+  <circle cx="104" cy="134" r="21" fill="none" stroke="url(#gold)" stroke-width="3.2"/>
+  <circle cx="152" cy="134" r="21" fill="none" stroke="url(#gold)" stroke-width="3.2"/>
+  <line x1="125" y1="134" x2="131" y2="134" stroke="url(#gold)" stroke-width="3.2"/>
+  <!-- Beak -->
+  <polygon points="122,144 134,144 128,156" fill="#e6a23c"/>
+  <!-- Starry Scarf -->
+  <path d="M74 166 Q128 186 182 166 L178 184 Q128 202 78 184 Z" fill="#273263" stroke="#cfa242" stroke-width="2"/>
+  <path d="M148 184 L164 184 L168 218 L152 212 Z" fill="#273263" stroke="#cfa242" stroke-width="1.8"/>
+</svg>

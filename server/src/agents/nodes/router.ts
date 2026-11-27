@@ -16,6 +16,23 @@ export async function routerNode(state: typeof ChatGraphState.State) {
     return result;
   };
 
+  // 0. 多轮票务追问续接：上一轮刚向用户确认“目的地城市”，本轮用户直接回复了城市名（如“杭州”）
+  const prevAssistantMsg = messages.length >= 2 && messages[messages.length - 2]?.role === "assistant"
+    ? messages[messages.length - 2].content
+    : "";
+  const prevUserMsg = messages.length >= 3 && messages[messages.length - 3]?.role === "user"
+    ? messages[messages.length - 3].content
+    : "";
+  if (/目的地城市|打算去哪座/.test(prevAssistantMsg) && latestUserMsg.trim().length <= 16) {
+    const destCity = latestUserMsg.replace(/^(去|到|定在|选|就去|目的地[是为]?)/, '').replace(/[市站。！!？?]/g, '').trim();
+    const mergedQuery = `${prevUserMsg}，目的地${destCity}`;
+    console.log(`[Router Node] Multi-turn ticket follow-up detected. mergedQuery="${mergedQuery}"`);
+    return finishRoute({
+      intent: "ticket" as const,
+      ticketParams: { city: destCity || state.city, query: mergedQuery }
+    }, `已补全目的地「${destCity}」，继续实时票务查询`);
+  }
+
   // 1. Coupon Intent Bypass (Fast static regex for instant coupon deals)
   const isCouponIntent = /领券|领优惠|领红包|领取优惠|我要领券|我要领优惠|帮我领券|帮我领红包|领取红包|领取优惠券|领取美团券|领美团红包|领美团优惠|美团发券|美团领券|美团红包|美团优惠券|美团超级红包|美团专属红包|美团大额券|美团神券|美团隐藏券|美团隐藏优惠|美团福利|美团羊毛|美团薅羊毛|薅美团羊毛|美团省钱|美团怎么省钱|美团有什么优惠|美团有没有券|美团有红包吗|美团优惠怎么领|今天有什么优惠|今日优惠|今日红包|优惠券|美团券|美团优惠|薅羊毛|福利|羊毛|今日活动|今天有什么活动/.test(latestUserMsg);
   if (isCouponIntent) {
@@ -68,9 +85,7 @@ export async function routerNode(state: typeof ChatGraphState.State) {
     const response = await llm.invoke([
       { role: "system", content: ROUTER_PROMPT },
       { role: "user", content: latestUserMsg }
-    ], {
-      response_format: { type: "json_object" }
-    });
+    ]);
 
     const content = typeof response.content === "string" ? response.content : JSON.stringify(response.content);
     const parsed = JSON.parse(content.trim());

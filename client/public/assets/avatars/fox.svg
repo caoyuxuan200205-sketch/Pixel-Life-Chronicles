@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#352538"/>
+      <stop offset="68%" stop-color="#17111e"/>
+      <stop offset="100%" stop-color="#0b0811"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde8a4"/>
+      <stop offset="100%" stop-color="#cf9b3a"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <circle cx="48" cy="52" r="2.2" fill="#fde8a4" opacity="0.8"/>
+  <circle cx="210" cy="58" r="2.6" fill="#fde8a4" opacity="0.8"/>
+  <path d="M206 124 L209 130 L215 133 L209 136 L206 142 L203 136 L197 133 L203 130 Z" fill="#fde8a4" opacity="0.85"/>
+  <!-- Fluffy Spirit Tails Behind -->
+  <ellipse cx="72" cy="198" rx="34" ry="20" fill="#f7f1e8" transform="rotate(-24 72 198)"/>
+  <ellipse cx="184" cy="198" rx="34" ry="20" fill="#f7f1e8" transform="rotate(24 184 198)"/>
+  <!-- Body -->
+  <ellipse cx="128" cy="214" rx="46" ry="40" fill="#fbf7f0"/>
+  <!-- Fox Ears -->
+  <polygon points="74,132 62,62 114,98" fill="#fbf7f0"/>
+  <polygon points="78,120 71,78 104,102" fill="#f2b8b5"/>
+  <polygon points="182,132 194,62 142,98" fill="#fbf7f0"/>
+  <polygon points="178,120 185,78 152,102" fill="#f2b8b5"/>
+  <!-- Fox Head -->
+  <path d="M68 144 C68 104 94 88 128 88 C162 88 188 104 188 144 C188 176 160 192 128 192 C96 192 68 176 68 144 Z" fill="#fbf7f0"/>
+  <!-- Golden Forehead Mystic Mark -->
+  <path d="M128 102 L132 112 L128 120 L124 112 Z" fill="url(#gold)"/>
+  <circle cx="117" cy="112" r="2" fill="#d9a643"/>
+  <circle cx="139" cy="112" r="2" fill="#d9a643"/>
+  <!-- Happy Crescent Eyes -->
+  <path d="M92 145 Q104 133 116 145" fill="none" stroke="#2c1d30" stroke-width="4" stroke-linecap="round"/>
+  <path d="M140 145 Q152 133 164 145" fill="none" stroke="#2c1d30" stroke-width="4" stroke-linecap="round"/>
+  <!-- Cheeks -->
+  <ellipse cx="94" cy="158" rx="9" ry="4.5" fill="#f5a3a8" opacity="0.6"/>
+  <ellipse cx="162" cy="158" rx="9" ry="4.5" fill="#f5a3a8" opacity="0.6"/>
+  <!-- Nose & Smile -->
+  <polygon points="124,154 132,154 128,159" fill="#3a2838"/>
+  <path d="M120 164 Q124 169 128 164 Q132 169 136 164" fill="none" stroke="#7a5b68" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Auspicious Ribbon & Jade Bell -->
+  <path d="M90 186 Q128 202 166 186" fill="none" stroke="#c94b5a" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="128" cy="198" r="9" fill="url(#gold)" stroke="#8c621c" stroke-width="1.8"/>
+  <circle cx="128" cy="198" r="3" fill="#5fd4b8"/>
+</svg>

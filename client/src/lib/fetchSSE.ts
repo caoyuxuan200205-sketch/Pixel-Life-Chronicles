@@ -1,3 +1,5 @@
+import { getAuthHeaders } from './authHeaders';
+
 /**
  * 通用 SSE JSON 读取器
  * 从 SSE 流中读取数据，忽略 ping 心跳，提取最终 JSON 结果
@@ -20,13 +22,26 @@ export async function fetchSSEJSON<T = any>(
   onStatus?: (step: number) => void,
   onTrace?: (event: ExecutionTraceEvent) => void
 ): Promise<T> {
-  const response = await fetch(url, options);
+  const existingHeaders: Record<string, string> = {};
+  if (options.headers instanceof Headers) {
+    options.headers.forEach((v, k) => { existingHeaders[k] = v; });
+  } else if (Array.isArray(options.headers)) {
+    for (const [k, v] of options.headers) existingHeaders[k] = v;
+  } else if (options.headers) {
+    Object.assign(existingHeaders, options.headers);
+  }
+
+  const mergedHeaders = await getAuthHeaders(existingHeaders);
+  const response = await fetch(url, { ...options, headers: mergedHeaders });
 
   if (!response.ok) {
     // 如果不是 SSE 流（比如直接返回了 JSON 错误），尝试解析 JSON
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const errData = await response.json();
+      if (response.status === 402 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('freeweek:open-credits', { detail: { tab: 'plans' } }));
+      }
       throw new Error(errData.error || errData.message || `服务器返回错误: ${response.status}`);
     }
     throw new Error(`服务器返回错误: ${response.status}`);
@@ -48,21 +63,28 @@ export async function fetchSSEJSON<T = any>(
   const decoder = new TextDecoder();
   let buffer = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || ''; // 保留不完整的最后一行
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || ''; // 保留不完整的最后一行
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const data = line.slice(6).trim();
-      if (data === '[DONE]') continue;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data: ')) continue;
+        const data = line.slice(6).trim();
+        if (!data || data === '[DONE]') continue;
 
-      try {
-        const parsed = JSON.parse(data);
+        let parsed: any;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          // 忽略非 JSON 或不完整的数据行
+          continue;
+        }
 
         if (parsed.type === 'ping') continue; // 心跳，忽略
 
@@ -81,6 +103,13 @@ export async function fetchSSEJSON<T = any>(
           continue;
         }
 
+        if (parsed.type === 'credits') {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('freeweek:credits-updated', { detail: parsed.data }));
+          }
+          continue;
+        }
+
         if (parsed.type === 'error') {
           throw new Error(parsed.message || 'AI 调用失败');
         }
@@ -88,13 +117,10 @@ export async function fetchSSEJSON<T = any>(
         if (parsed.type === 'result') {
           return parsed.data as T;
         }
-      } catch (e: any) {
-        if (e.message && !e.message.includes('JSON')) {
-          throw e; // 重新抛出非 JSON 解析错误（如 type === 'error' 的情况）
-        }
-        // 忽略 JSON 解析错误（不完整的 chunk）
       }
     }
+  } finally {
+    reader.releaseLock();
   }
 
   throw new Error('SSE 流结束但未收到最终结果');

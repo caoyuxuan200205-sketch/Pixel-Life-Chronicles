@@ -6,8 +6,16 @@ export interface User {
   id: string;
   username: string;
   email?: string;
+  phone?: string;
+  shortCode?: string;
+  discoverable?: boolean;
+  avatar?: string;
   level: number;
   exp: number;
+  beliefSystem?: BeliefSystem;
+  homeCity?: string;
+  mbtiType?: string;
+  rationalPriority?: 'rating' | 'value' | 'no_queue' | 'easy_walk';
   divinationPreference?: 'tarot' | 'bazi';
   baziInfo?: {
     birthDate: string;
@@ -15,6 +23,21 @@ export interface User {
     birthPlace: string;
   };
 }
+
+export interface PresetAvatar {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export const PRESET_AVATARS: PresetAvatar[] = [
+  { id: 'wizard', name: '星月小巫师', url: '/assets/avatars/wizard.webp' },
+  { id: 'cat', name: '占星黑猫', url: '/assets/avatars/cat.svg' },
+  { id: 'witch', name: '塔罗小女巫', url: '/assets/avatars/witch.svg' },
+  { id: 'owl', name: '星盘猫头鹰', url: '/assets/avatars/owl.svg' },
+  { id: 'fox', name: '八卦小狐仙', url: '/assets/avatars/fox.svg' },
+  { id: 'alchemist', name: '星光炼金师', url: '/assets/avatars/alchemist.svg' },
+];
 
 export interface POIData {
   id: string;
@@ -56,10 +79,56 @@ export interface ReadingResult {
   drawnAt: string;
 }
 
+export type BeliefSystem = 'bazi' | 'tarot' | 'mbti' | 'rational';
+
+export const BELIEF_META: Record<BeliefSystem, {
+  label: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+  accent: string;
+}> = {
+  bazi: {
+    label: '东方八字',
+    shortLabel: '八字黄历',
+    badge: '干支五行',
+    description: '重吉时方位、五行互补与顺势出行',
+    accent: '#d8b46c',
+  },
+  tarot: {
+    label: '塔罗能量',
+    shortLabel: '塔罗星象',
+    badge: '牌面指引',
+    description: '重情绪疗愈、氛围美学与当下共鸣',
+    accent: '#b695f8',
+  },
+  mbti: {
+    label: 'MBTI 节奏',
+    shortLabel: 'MBTI',
+    badge: '性格电量',
+    description: '重社交密度、行程松弛度与能量匹配',
+    accent: '#5fd4b8',
+  },
+  rational: {
+    label: '唯物科学',
+    shortLabel: '科学数据',
+    badge: '效率实测',
+    description: '不信玄学，只看车程、评分、预算与免排队',
+    accent: '#78b7ff',
+  },
+};
+
+export const MBTI_TYPES = [
+  'INTJ', 'INTP', 'ENTJ', 'ENTP',
+  'INFJ', 'INFP', 'ENFJ', 'ENFP',
+  'ISTJ', 'ISFJ', 'ESTJ', 'ESFJ',
+  'ISTP', 'ISFP', 'ESTP', 'ESFP',
+] as const;
+
 export interface GroupMember {
   id: string;
   name: string;
-  divinationMethod: 'tarot' | 'bazi';
+  divinationMethod: BeliefSystem;
   mood?: string;
   tarotCardIndex?: number;
   tarotCardIndexes?: number[];
@@ -69,6 +138,15 @@ export interface GroupMember {
     birthTime: string;
     birthPlace: string;
     queryType: 'travel' | 'fortune' | 'relation' | 'work';
+  };
+  mbtiInfo?: {
+    type: string;
+    socialBattery: 'low' | 'medium' | 'high';
+  };
+  rationalInfo?: {
+    budgetPerPerson: number;
+    maxDriveMinutes: number;
+    priority: 'rating' | 'value' | 'no_queue' | 'easy_walk';
   };
 }
 
@@ -86,11 +164,47 @@ export interface ActivityEvent {
   };
 }
 
+export interface MemberPersuasionCard {
+  memberId: string;
+  memberName: string;
+  beliefSystem: BeliefSystem;
+  headline: string;
+  persuasionCopy: string;
+  wechatShareText: string;
+  keyHook: string;
+}
+
+export interface ConflictResolution {
+  conflictPair: string;
+  conflictDetail: string;
+  compromisePlan: string;
+}
+
+export interface CompromiseAward {
+  memberName: string;
+  reason: string;
+  rewardTitle: string;
+}
+
+export interface PlanWeatherInfo {
+  source: string;
+  city: string;
+  targetDate?: string;
+  summary: string;
+  isRainy: boolean;
+  advice: string;
+}
+
 export interface JointPlanResult {
   id: string;
   members: GroupMember[];
   timeBudget: number;
   divinationSynthesis: string;
+  harmonyScore?: number;
+  conflictResolutions?: ConflictResolution[];
+  persuasionCards?: MemberPersuasionCard[];
+  compromiseAward?: CompromiseAward;
+  weatherInfo?: PlanWeatherInfo;
   itinerary: ActivityEvent[];
   individualReadings: {
     memberId: string;
@@ -310,10 +424,31 @@ const STORAGE_KEYS = {
   DRAW_COUNT: 'plc_draw_count',
   LAST_DRAW_WEEK: 'plc_last_draw_week',
   CURRENT_USER: 'plc_current_user',
-  USERS_DB: 'plc_users_db',
   ROUTE_CACHE: 'plc_route_cache',
   JOINT_PLAN: 'plc_joint_plan',
+  BOUND_MEMBERS: 'plc_bound_members',
 } as const;
+
+function safeGet<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    console.warn(`[store] Failed to parse localStorage key "${key}":`, err);
+    return fallback;
+  }
+}
+
+function safeSet(key: string, value: unknown): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (err) {
+    console.warn(`[store] Failed to write localStorage key "${key}":`, err);
+    return false;
+  }
+}
 
 export interface CachedRoute {
   distance: string;
@@ -322,12 +457,11 @@ export interface CachedRoute {
 }
 
 export function saveRouteCache(cache: CachedRoute): void {
-  localStorage.setItem(STORAGE_KEYS.ROUTE_CACHE, JSON.stringify(cache));
+  safeSet(STORAGE_KEYS.ROUTE_CACHE, cache);
 }
 
 export function getRouteCache(): CachedRoute | null {
-  const raw = localStorage.getItem(STORAGE_KEYS.ROUTE_CACHE);
-  return raw ? JSON.parse(raw) : null;
+  return safeGet<CachedRoute | null>(STORAGE_KEYS.ROUTE_CACHE, null);
 }
 
 export function clearRouteCache(): void {
@@ -335,36 +469,37 @@ export function clearRouteCache(): void {
 }
 
 function getWeekId(): string {
+  // ISO 8601 周号计算，避免跨年周号错位
   const now = new Date();
-  const year = now.getFullYear();
-  const jan1 = new Date(year, 0, 1);
-  const days = Math.floor((now.getTime() - jan1.getTime()) / 86400000);
-  const weekNum = Math.ceil((days + jan1.getDay() + 1) / 7);
-  return `${year}-W${weekNum}`;
+  const date = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(weekNum).padStart(2, '0')}`;
 }
 
 export function saveReading(result: ReadingResult): void {
-  localStorage.setItem(STORAGE_KEYS.CURRENT_READING, JSON.stringify(result));
+  safeSet(STORAGE_KEYS.CURRENT_READING, result);
   const weekId = getWeekId();
   const lastWeek = localStorage.getItem(STORAGE_KEYS.LAST_DRAW_WEEK);
   let count = 0;
   if (lastWeek === weekId) {
-    count = parseInt(localStorage.getItem(STORAGE_KEYS.DRAW_COUNT) || '0');
+    count = parseInt(localStorage.getItem(STORAGE_KEYS.DRAW_COUNT) || '0', 10) || 0;
   }
   localStorage.setItem(STORAGE_KEYS.DRAW_COUNT, String(count + 1));
   localStorage.setItem(STORAGE_KEYS.LAST_DRAW_WEEK, weekId);
 }
 
 export function getCurrentReading(): ReadingResult | null {
-  const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_READING);
-  return raw ? JSON.parse(raw) : null;
+  return safeGet<ReadingResult | null>(STORAGE_KEYS.CURRENT_READING, null);
 }
 
 export function getDrawCount(): number {
   const weekId = getWeekId();
   const lastWeek = localStorage.getItem(STORAGE_KEYS.LAST_DRAW_WEEK);
   if (lastWeek !== weekId) return 0;
-  return parseInt(localStorage.getItem(STORAGE_KEYS.DRAW_COUNT) || '0');
+  return parseInt(localStorage.getItem(STORAGE_KEYS.DRAW_COUNT) || '0', 10) || 0;
 }
 
 export function canDraw(): boolean {
@@ -380,12 +515,15 @@ export function resetForDemo(): void {
 export function saveStamp(stamp: StampRecord): void {
   const stamps = getStamps();
   stamps.push(stamp);
-  localStorage.setItem(STORAGE_KEYS.STAMPS, JSON.stringify(stamps));
+  if (!safeSet(STORAGE_KEYS.STAMPS, stamps) && stamps.length > 1) {
+    // 本地配额满时移除最旧一条再试，避免整页崩溃
+    stamps.shift();
+    safeSet(STORAGE_KEYS.STAMPS, stamps);
+  }
 }
 
 export function getStamps(): StampRecord[] {
-  const raw = localStorage.getItem(STORAGE_KEYS.STAMPS);
-  return raw ? JSON.parse(raw) : [];
+  return safeGet<StampRecord[]>(STORAGE_KEYS.STAMPS, []);
 }
 
 export function clearStamps(): void {
@@ -396,12 +534,11 @@ export function clearStamps(): void {
 // Joint Plan helpers
 // ==========================================
 export function saveJointPlan(plan: JointPlanResult): void {
-  localStorage.setItem(STORAGE_KEYS.JOINT_PLAN, JSON.stringify(plan));
+  safeSet(STORAGE_KEYS.JOINT_PLAN, plan);
 }
 
 export function getLatestJointPlan(): JointPlanResult | null {
-  const raw = localStorage.getItem(STORAGE_KEYS.JOINT_PLAN);
-  return raw ? JSON.parse(raw) : null;
+  return safeGet<JointPlanResult | null>(STORAGE_KEYS.JOINT_PLAN, null);
 }
 
 export function clearJointPlans(): void {
@@ -414,7 +551,10 @@ export function clearJointPlans(): void {
 export interface BoundMember {
   id: string;
   name: string;
-  divinationMethod: 'tarot' | 'bazi';
+  avatar?: string;
+  linkedUserId?: string;
+  shortCode?: string;
+  divinationMethod: BeliefSystem;
   relationTag: 'family' | 'friend' | 'partner' | 'other';
   mood?: string;
   baziInfo?: {
@@ -423,12 +563,21 @@ export interface BoundMember {
     birthPlace: string;
     queryType: string;
   };
+  mbtiInfo?: {
+    type: string;
+    socialBattery: 'low' | 'medium' | 'high';
+  };
+  rationalInfo?: {
+    budgetPerPerson: number;
+    maxDriveMinutes: number;
+    priority: 'rating' | 'value' | 'no_queue' | 'easy_walk';
+  };
 }
 
 export function getBoundMembers(): BoundMember[] {
-  const raw = localStorage.getItem('plc_bound_members');
+  const raw = localStorage.getItem(STORAGE_KEYS.BOUND_MEMBERS);
   if (!raw) {
-    // 默认注入 2 个有趣的家人与伴侣，作为极佳的冷启动体验
+    // 默认注入 3 位不同信仰体系的同行者，直观展示「跨信仰调和」核心体验
     const defaultMembers: BoundMember[] = [
       {
         id: 'bound_family_1',
@@ -448,28 +597,113 @@ export function getBoundMembers(): BoundMember[] {
         divinationMethod: 'tarot',
         relationTag: 'partner',
         mood: 'tired'
+      },
+      {
+        id: 'bound_friend_1',
+        name: '阿强 (死党)',
+        divinationMethod: 'rational',
+        relationTag: 'friend',
+        rationalInfo: {
+          budgetPerPerson: 150,
+          maxDriveMinutes: 40,
+          priority: 'no_queue'
+        }
       }
     ];
-    localStorage.setItem('plc_bound_members', JSON.stringify(defaultMembers));
+    safeSet(STORAGE_KEYS.BOUND_MEMBERS, defaultMembers);
     return defaultMembers;
   }
-  return JSON.parse(raw);
+  return safeGet<BoundMember[]>(STORAGE_KEYS.BOUND_MEMBERS, []);
 }
 
 export function saveBoundMembers(members: BoundMember[]): void {
-  localStorage.setItem('plc_bound_members', JSON.stringify(members));
+  safeSet(STORAGE_KEYS.BOUND_MEMBERS, members);
 }
 
+let cachedUserRaw: string | null = null;
+let cachedUserObj: User | null = null;
+
 export function saveCurrentUser(user: User): void {
-  localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+  const serialized = JSON.stringify(user);
+  try {
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, serialized);
+    cachedUserRaw = serialized;
+    cachedUserObj = user;
+  } catch (err) {
+    console.warn('[store] Failed to save current user:', err);
+  }
 }
 
 // ==========================================
 // Auth helpers
 // ==========================================
 export function getCurrentUser(): User | null {
-  const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-  return raw ? JSON.parse(raw) : null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+    if (!raw) {
+      cachedUserRaw = null;
+      cachedUserObj = null;
+      return null;
+    }
+    // 缓存解析结果以保持引用稳定，避免依赖 currentUser 的 useEffect 每次 render 重复触发
+    if (raw === cachedUserRaw && cachedUserObj) {
+      return cachedUserObj;
+    }
+    cachedUserObj = JSON.parse(raw) as User;
+    cachedUserRaw = raw;
+    return cachedUserObj;
+  } catch {
+    cachedUserRaw = null;
+    cachedUserObj = null;
+    return null;
+  }
+}
+
+export interface RegisterExtraProfile {
+  avatar?: string;
+  beliefSystem?: BeliefSystem;
+  homeCity?: string;
+  mbtiType?: string;
+  rationalPriority?: 'rating' | 'value' | 'no_queue' | 'easy_walk';
+}
+
+function setSessionUser(
+  username: string,
+  userId?: string,
+  email?: string,
+  divinationPreference?: 'tarot' | 'bazi',
+  baziInfo?: { birthDate: string; birthTime: string; birthPlace: string },
+  preserveExisting = false,
+  extra?: RegisterExtraProfile
+): User | null {
+  try {
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername) return null;
+
+    const existing = preserveExisting ? getCurrentUser() : null;
+    const isSameUser = existing && ((userId && existing.id === userId) || (email && existing.email === email));
+
+    const user: User = {
+      id: userId || (isSameUser ? existing.id : `user_${Date.now()}`),
+      username: trimmedUsername,
+      email: email ?? (isSameUser ? existing.email : undefined),
+      avatar: extra?.avatar ?? (isSameUser ? existing.avatar : PRESET_AVATARS[0].url),
+      beliefSystem: extra?.beliefSystem ?? (isSameUser ? existing.beliefSystem : (divinationPreference || 'bazi')),
+      homeCity: extra?.homeCity ?? (isSameUser ? existing.homeCity : undefined),
+      mbtiType: extra?.mbtiType ?? (isSameUser ? existing.mbtiType : undefined),
+      rationalPriority: extra?.rationalPriority ?? (isSameUser ? existing.rationalPriority : undefined),
+      level: isSameUser ? existing.level : 1,
+      exp: isSameUser ? existing.exp : 0,
+      divinationPreference: divinationPreference ?? (isSameUser ? existing.divinationPreference : undefined),
+      baziInfo: baziInfo ?? (isSameUser ? existing.baziInfo : undefined),
+    };
+
+    saveCurrentUser(user);
+    return user;
+  } catch (e) {
+    console.error('Session user error:', e);
+  }
+  return null;
 }
 
 export function login(
@@ -479,26 +713,7 @@ export function login(
   divinationPreference?: 'tarot' | 'bazi',
   baziInfo?: { birthDate: string; birthTime: string; birthPlace: string }
 ): User | null {
-  try {
-    const trimmedUsername = username.trim();
-    if (!trimmedUsername) return null;
-
-    const user: User = {
-      id: userId || `user_${Date.now()}`,
-      username: trimmedUsername,
-      email: email,
-      level: 1,
-      exp: 0,
-      divinationPreference,
-      baziInfo
-    };
-    
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
-    return user;
-  } catch (e) {
-    console.error('Login error:', e);
-  }
-  return null;
+  return setSessionUser(username, userId, email, divinationPreference, baziInfo, true);
 }
 
 export function register(
@@ -506,31 +721,21 @@ export function register(
   userId?: string, 
   email?: string,
   divinationPreference?: 'tarot' | 'bazi',
-  baziInfo?: { birthDate: string; birthTime: string; birthPlace: string }
+  baziInfo?: { birthDate: string; birthTime: string; birthPlace: string },
+  extra?: RegisterExtraProfile
 ): User | null {
-  try {
-    const trimmedUsername = username.trim();
-    if (!trimmedUsername) return null;
-
-    const newUser: User = {
-      id: userId || `user_${Date.now()}`,
-      username: trimmedUsername,
-      email: email,
-      level: 1,
-      exp: 0,
-      divinationPreference,
-      baziInfo
-    };
-    
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(newUser));
-    return newUser;
-  } catch (e) {
-    console.error('Register error:', e);
-  }
-  return null;
+  return setSessionUser(username, userId, email, divinationPreference, baziInfo, false, extra);
 }
 
 export function logout(): void {
+  cachedUserRaw = null;
+  cachedUserObj = null;
   localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+  localStorage.removeItem(STORAGE_KEYS.JOINT_PLAN);
+  localStorage.removeItem(STORAGE_KEYS.ROUTE_CACHE);
+  // 异步通知 Supabase 清除服务端/本地会话令牌
+  import('./lib/supabase').then(({ supabase }) => {
+    supabase.auth.signOut().catch(() => {});
+  }).catch(() => {});
 }
 
