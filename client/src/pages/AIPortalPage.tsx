@@ -1895,8 +1895,8 @@ export const AIPortalPage = () => {
     const renderSteps = () => {
       if (!isLatestAssistant) return null;
       return (
-        <div key={`steps-${index}`} style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'flex-start', padding: '0 4px', marginBottom: '20px', width: '100%' }}>
-          <div style={{ marginLeft: '46px', width: '100%', maxWidth: '320px' }}>
+        <div key={`steps-${index}`} style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'flex-start', padding: '0 4px', marginBottom: '16px', width: '100%', boxSizing: 'border-box' }}>
+          <div style={{ marginLeft: '46px', flex: 1, minWidth: 0 }}>
             <LoadingStepsPanel theme={theme} isLoading={isLoading} events={traceEvents} />
           </div>
         </div>
@@ -1942,7 +1942,15 @@ export const AIPortalPage = () => {
         )}
 
         {/* 气泡及契约 */}
-        <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '320px', gap: '10px' }}>
+        <div style={{
+          display: 'flex',
+          flexDirection: 'column',
+          flex: isUser ? '0 1 auto' : 1,
+          minWidth: 0,
+          width: isUser ? 'auto' : '100%',
+          maxWidth: isUser ? '82%' : '100%',
+          gap: '10px'
+        }}>
 
           {/* 文字内容 */}
           <div
@@ -2058,7 +2066,7 @@ export const AIPortalPage = () => {
                 gap: '0px',
                 width: '100%',
                 boxSizing: 'border-box',
-                maxWidth: '320px',
+                maxWidth: '100%',
                 marginTop: '4px',
                 border: `2px solid ${theme.color}`,
                 boxShadow: `0 0 15px ${theme.glow}, 4px 4px 0 rgba(0,0,0,0.5)`,
@@ -2318,7 +2326,7 @@ export const AIPortalPage = () => {
               id={`hotel-card-${index}`}
               style={{
                 width: '100%',
-                maxWidth: '320px',
+                maxWidth: '100%',
                 boxSizing: 'border-box',
                 border: `1px solid ${theme.color}88`,
                 borderRadius: '16px',
@@ -2550,7 +2558,7 @@ export const AIPortalPage = () => {
 
           {/* 车票/机票契约卡片 TicketDeal（支持 12306 实时车次与美团供给，多线路自动渲染多卡） */}
           {ticketDeals && ticketDeals.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', maxWidth: '380px', marginTop: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', maxWidth: '100%', marginTop: '6px' }}>
               {ticketDeals.map((td: any, cardIdx: number) => {
                 const is12306 = td.source === '12306' || (Array.isArray(td.options) && td.options.some((o: any) => !o.link || String(o.link).includes('12306.cn')));
                 return (
@@ -2790,7 +2798,7 @@ export const AIPortalPage = () => {
                 gap: '0px',
                 width: '100%',
                 boxSizing: 'border-box',
-                maxWidth: '320px',
+                maxWidth: '100%',
                 marginTop: '4px',
                 border: `2px solid ${theme.color}`,
                 boxShadow: `0 0 15px ${theme.glow}, 4px 4px 0 rgba(0,0,0,0.5)`,
