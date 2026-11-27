@@ -92,12 +92,13 @@ const NavBar = () => {
 const AppContent = () => {
   const location = useLocation();
   const hideNavBar = location.pathname === '/auth';
+  const hideCreditsPill = hideNavBar || location.pathname === '/ai';
   const isAuthenticated = !!getCurrentUser();
   
   return (
     <CreditsProvider>
       <div className="app-shell">
-        {isAuthenticated && !hideNavBar && <CreditsFloatingPill />}
+        {isAuthenticated && !hideCreditsPill && <CreditsFloatingPill />}
         <Suspense fallback={<PageLoader />}>
           <AnimatePresence mode="wait">
             <Routes location={location} key={location.pathname}>

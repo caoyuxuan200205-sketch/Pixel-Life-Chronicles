@@ -932,7 +932,24 @@ export const AIPortalPage = () => {
   };
 
   // 2. AI 对话聊天历史与输入管理（支持多模态图片上传 + 豆包同款左侧历史抽屉持久化）
-  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string; imageDataUrl?: string }>>([]);
+  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string; imageDataUrl?: string; timestamp?: string }>>([]);
+
+  const formatMsgTime = (iso?: string): string => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) return `${hh}:${mi}`;
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+  };
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>(() => `sess_${Date.now()}`);
@@ -1223,16 +1240,18 @@ export const AIPortalPage = () => {
     if (imageToSend) setPendingImage(null);
 
     let updatedHistory = [...messages];
+    const nowIso = new Date().toISOString();
     const userMsg = {
       role: 'user' as const,
       content: textToSend,
+      timestamp: nowIso,
       ...(imageToSend ? { imageDataUrl: imageToSend } : {})
     };
 
     // 首次开始聊天时，在聊天历史中预埋 Priest 的欢迎词，构建自然连贯的对话流程
     if (!hasUserMessages) {
       updatedHistory = [
-        { role: 'assistant', content: welcomeSpeech },
+        { role: 'assistant', content: welcomeSpeech, timestamp: nowIso },
         userMsg
       ];
     } else {
@@ -1257,7 +1276,7 @@ export const AIPortalPage = () => {
       abortControllerRef.current = controller;
 
       // Initialize an empty response so we can stream into it
-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+      setMessages(prev => [...prev, { role: 'assistant', content: '', timestamp: new Date().toISOString() }]);
 
       const resData = await fetchSSEJSON(
         `${baseUrl.replace(/\/$/, '')}/api/agent/chat`,
@@ -1388,7 +1407,7 @@ export const AIPortalPage = () => {
           body: JSON.stringify({
             id: activeSessionId,
             city: localStorage.getItem('user_current_city') || currentUser?.homeCity || '杭州',
-            messages: messages.map((m) => ({ role: m.role, content: m.content })),
+            messages: messages.map((m) => ({ role: m.role, content: m.content, ...(m.timestamp ? { timestamp: m.timestamp } : {}) })),
           }),
         });
         void fetchChatSessions();
@@ -1619,76 +1638,248 @@ export const AIPortalPage = () => {
     return `${timeStr}，${username}`;
   };
 
-  // 解析 Markdown 链接和粗体语法为 React 组件
+  // 解析 Markdown 表格、标题、分隔线、列表、链接和粗体语法为精致的 React 组件
   const renderTextWithLinks = (content: string) => {
     if (!content) return null;
-    const linkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    let match;
 
-    const parseBold = (str: string, baseKey: number) => {
-      const boldRegex = /\*\*([^*]+)\*\*/g;
-      const boldParts: React.ReactNode[] = [];
-      let lastIdx = 0;
-      let boldMatch;
+    const renderInline = (str: string, keyPrefix: string): React.ReactNode[] => {
+      const linkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+      const parts: React.ReactNode[] = [];
+      let lastIndex = 0;
+      let match;
 
-      while ((boldMatch = boldRegex.exec(str)) !== null) {
-        if (boldMatch.index > lastIdx) {
-          boldParts.push(str.substring(lastIdx, boldMatch.index));
+      const parseBoldAndCode = (seg: string, baseKey: string): React.ReactNode[] => {
+        const tokenRegex = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+        const out: React.ReactNode[] = [];
+        let lastIdx = 0;
+        let m;
+        while ((m = tokenRegex.exec(seg)) !== null) {
+          if (m.index > lastIdx) out.push(seg.substring(lastIdx, m.index));
+          if (m[1] !== undefined) {
+            out.push(
+              <strong key={`${baseKey}-b-${m.index}`} style={{ fontWeight: 700, color: '#FFE169' }}>
+                {m[1]}
+              </strong>
+            );
+          } else if (m[2] !== undefined) {
+            out.push(
+              <code
+                key={`${baseKey}-c-${m.index}`}
+                style={{
+                  padding: '1px 5px',
+                  borderRadius: '5px',
+                  background: 'rgba(255,255,255,0.08)',
+                  color: '#f5dc93',
+                  fontSize: '0.74rem',
+                }}
+              >
+                {m[2]}
+              </code>
+            );
+          }
+          lastIdx = tokenRegex.lastIndex;
         }
-        boldParts.push(
-          <strong
-            key={`bold-${baseKey}-${boldMatch.index}`}
-            style={{ fontWeight: 'bold', color: '#FFE169' }}
-          >
-            {boldMatch[1]}
-          </strong>
-        );
-        lastIdx = boldRegex.lastIndex;
-      }
+        if (lastIdx < seg.length) out.push(seg.substring(lastIdx));
+        return out;
+      };
 
-      if (lastIdx < str.length) {
-        boldParts.push(str.substring(lastIdx));
+      let segIdx = 0;
+      while ((match = linkRegex.exec(str)) !== null) {
+        if (match.index > lastIndex) {
+          parts.push(...parseBoldAndCode(str.substring(lastIndex, match.index), `${keyPrefix}-${segIdx++}`));
+        }
+        parts.push(
+          <a
+            key={`${keyPrefix}-a-${match.index}`}
+            href={match[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              color: theme.color || '#E2B553',
+              textDecoration: 'underline',
+              fontWeight: 600,
+              cursor: 'pointer',
+              wordBreak: 'break-all',
+            }}
+          >
+            {match[1]}
+          </a>
+        );
+        lastIndex = linkRegex.lastIndex;
       }
-      return boldParts;
+      if (lastIndex < str.length) {
+        parts.push(...parseBoldAndCode(str.substring(lastIndex), `${keyPrefix}-${segIdx++}`));
+      }
+      return parts;
     };
 
-    let keyCounter = 0;
-    while ((match = linkRegex.exec(content)) !== null) {
-      const matchIndex = match.index;
-      if (matchIndex > lastIndex) {
-        const textSegment = content.substring(lastIndex, matchIndex);
-        parts.push(...parseBold(textSegment, keyCounter++));
+    const splitTableRow = (line: string): string[] =>
+      line
+        .trim()
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((cell) => cell.trim());
+
+    const isTableSeparator = (line: string): boolean => {
+      const trimmed = line.trim();
+      return /^\|?[\s:]*-{2,}[\s:]*(?:\|[\s:]*-{2,}[\s:]*)+\|?$/.test(trimmed);
+    };
+
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const blocks: React.ReactNode[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const rawLine = lines[i];
+      const trimmed = rawLine.trim();
+
+      // 1. Markdown 表格块（header + separator + rows）
+      if (
+        trimmed.includes('|') &&
+        i + 1 < lines.length &&
+        isTableSeparator(lines[i + 1])
+      ) {
+        const headers = splitTableRow(rawLine);
+        const rows: string[][] = [];
+        let j = i + 2;
+        while (j < lines.length && lines[j].trim().includes('|') && !isTableSeparator(lines[j])) {
+          const rowCells = splitTableRow(lines[j]);
+          if (rowCells.some((c) => c.length > 0)) {
+            rows.push(rowCells);
+          }
+          j++;
+        }
+
+        blocks.push(
+          <div
+            key={`tbl-${i}`}
+            style={{
+              width: '100%',
+              overflowX: 'auto',
+              margin: '10px 0',
+              borderRadius: '10px',
+              border: '1px solid rgba(212, 175, 55, 0.24)',
+              background: 'rgba(12, 10, 20, 0.72)',
+              whiteSpace: 'normal',
+            }}
+          >
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: '0.73rem',
+                lineHeight: 1.5,
+                minWidth: '240px',
+              }}
+            >
+              <thead>
+                <tr style={{ background: 'rgba(212, 175, 55, 0.13)' }}>
+                  {headers.map((h, hIdx) => (
+                    <th
+                      key={hIdx}
+                      style={{
+                        padding: '7px 9px',
+                        textAlign: 'left',
+                        fontWeight: 700,
+                        color: '#f5dc93',
+                        borderBottom: '1px solid rgba(212, 175, 55, 0.24)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {renderInline(h, `th-${i}-${hIdx}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, rIdx) => (
+                  <tr
+                    key={rIdx}
+                    style={{
+                      background: rIdx % 2 === 1 ? 'rgba(255, 255, 255, 0.025)' : 'transparent',
+                      borderBottom: rIdx < rows.length - 1 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                    }}
+                  >
+                    {headers.map((_, cIdx) => (
+                      <td
+                        key={cIdx}
+                        style={{
+                          padding: '7px 9px',
+                          verticalAlign: 'top',
+                          color: 'rgba(244, 238, 228, 0.9)',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {renderInline(row[cIdx] || '', `td-${i}-${rIdx}-${cIdx}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        i = j;
+        continue;
       }
-      const linkText = match[1];
-      const linkUrl = match[2];
-      parts.push(
-        <a
-          key={`link-${matchIndex}`}
-          href={linkUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            color: theme.color || '#E2B553',
-            textDecoration: 'underline',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            wordBreak: 'break-all'
-          }}
-        >
-          {linkText}
-        </a>
+
+      // 2. 分隔线 --- / ***
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        blocks.push(
+          <div
+            key={`hr-${i}`}
+            style={{
+              height: '1px',
+              margin: '10px 0',
+              background: 'linear-gradient(90deg, rgba(212,175,55,0.35), rgba(255,255,255,0.08), transparent)',
+            }}
+          />
+        );
+        i++;
+        continue;
+      }
+
+      // 3. 标题 # / ## / ###
+      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        blocks.push(
+          <div
+            key={`h-${i}`}
+            style={{
+              margin: level === 1 ? '10px 0 6px' : '8px 0 4px',
+              fontSize: level === 1 ? '0.92rem' : level === 2 ? '0.86rem' : '0.82rem',
+              fontWeight: 700,
+              color: level === 1 ? '#f7e1a0' : '#f5efe6',
+              lineHeight: 1.45,
+              whiteSpace: 'normal',
+            }}
+          >
+            {renderInline(headingMatch[2], `h-${i}`)}
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // 4. 空行
+      if (!trimmed) {
+        blocks.push(<div key={`sp-${i}`} style={{ height: '6px' }} />);
+        i++;
+        continue;
+      }
+
+      // 5. 普通段落 / 列表项
+      blocks.push(
+        <div key={`p-${i}`} style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>
+          {renderInline(rawLine, `p-${i}`)}
+        </div>
       );
-      lastIndex = linkRegex.lastIndex;
+      i++;
     }
 
-    if (lastIndex < content.length) {
-      const textSegment = content.substring(lastIndex);
-      parts.push(...parseBold(textSegment, keyCounter++));
-    }
-
-    return parts;
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'normal' }}>{blocks}</div>;
   };
 
   // 渲染单条对话气泡组件 (包含 inline 卡片展示)
@@ -1774,9 +1965,16 @@ export const AIPortalPage = () => {
               cursor: 'text'
             }}
           >
-            {/* 顶栏昵称 */}
-            <div style={{ fontSize: '0.65rem', color: isUser ? '#FFE169' : theme.color, fontWeight: 'bold', marginBottom: '4px', userSelect: 'none', WebkitUserSelect: 'none' }}>
-              {isUser ? `${currentUser?.username || '探索者'}` : '玄学行程规划'}
+            {/* 顶栏昵称与时间 */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', userSelect: 'none', WebkitUserSelect: 'none' }}>
+              <span style={{ fontSize: '0.65rem', color: isUser ? '#FFE169' : theme.color, fontWeight: 'bold' }}>
+                {isUser ? `${currentUser?.username || '探索者'}` : '玄学行程规划'}
+              </span>
+              {msg.timestamp && (
+                <span style={{ fontSize: '0.6rem', color: 'rgba(235, 226, 212, 0.44)', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatMsgTime(msg.timestamp)}
+                </span>
+              )}
             </div>
 
             {msg.imageDataUrl && (
