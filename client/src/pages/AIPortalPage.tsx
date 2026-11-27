@@ -3052,335 +3052,66 @@ export const AIPortalPage = () => {
             1. EMPTY LANDING STATE: 完美的 AI 主视觉 (完全参考“漫旅”项目的极奢风格)
             ======================================================== */}
         {!hasUserMessages && (
-          <div className="ai-empty-state" style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'flex-start',
-            padding: '80px 0 30px 0',
-            width: '100%',
-            height: '100%',
-            minHeight: '420px'
-          }}>
-
-            {/* 3D 旋转星盘主视觉 */}
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                margin: '10px 0 25px 0',
-                position: 'relative',
-                cursor: 'pointer'
-              }}
-              onMouseEnter={() => { setSpinSpeed(6); setIsCompassHovered(true); }}
-              onMouseLeave={() => { setSpinSpeed(20); setIsCompassHovered(false); }}
-            >
-              {/* 星轨发光环 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '14px 2px 18px' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
               <div style={{
-                position: 'absolute',
-                width: '190px',
-                height: '190px',
-                borderRadius: '50%',
-                border: '1px dashed rgba(226, 181, 83, 0.25)',
-                boxShadow: `0 0 20px ${theme.glow}`,
-                animation: 'spin 120s linear infinite'
-              }} />
-
-              {/* 3D 旋转星罗盘 */}
-              <motion.div
-                animate={{ rotate: 360 }}
-                transition={{ repeat: Infinity, duration: spinSpeed, ease: 'linear' }}
-                style={{
-                  width: '150px',
-                  height: '150px',
-                  borderRadius: '50%',
-                  background: 'radial-gradient(circle, #1f1a29 0%, #0d0a14 100%)',
-                  border: `3px double ${theme.color}`,
-                  boxShadow: `inset 0 0 15px rgba(0,0,0,0.8), 4px 4px 0 rgba(0,0,0,0.5)`,
-                  display: 'flex',
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  position: 'relative'
-                }}
-              >
-                {/* 刻度 */}
-                <div style={{
-                  position: 'absolute',
-                  width: '100%',
-                  height: '100%',
-                  fontSize: '0.55rem',
-                  fontFamily: 'var(--font-mystic)',
-                  color: 'var(--text-muted)',
-                  opacity: 0.5
-                }}>
-                  <span style={{ position: 'absolute', top: '6px', left: '50%', transform: 'translateX(-50%)' }}>子</span>
-                  <span style={{ position: 'absolute', bottom: '6px', left: '50%', transform: 'translateX(-50%)' }}>午</span>
-                  <span style={{ position: 'absolute', left: '6px', top: '50%', transform: 'translateY(-50%)' }}>卯</span>
-                  <span style={{ position: 'absolute', right: '6px', top: '50%', transform: 'translateY(-50%)' }}>酉</span>
-                </div>
-
-                {/* 磁针 */}
-                <div style={{
-                  position: 'absolute',
-                  width: '8px',
-                  height: '105px',
-                  transform: `rotate(${currentDir.angle}deg)`,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  alignItems: 'center'
-                }}>
-                  <div style={{
-                    width: 0, height: 0,
-                    borderLeft: '4.5px solid transparent',
-                    borderRight: '4.5px solid transparent',
-                    borderBottom: `15px solid ${theme.color}`,
-                    filter: `drop-shadow(0 0 4px ${theme.color})`
-                  }} />
-                  <div style={{
-                    width: '5px', height: '5px',
-                    borderRadius: '50%', background: '#fff',
-                    border: '1px solid var(--pixel-border-color)',
-                    position: 'absolute', top: '50%', transform: 'translateY(-50%)'
-                  }} />
-                  <div style={{
-                    width: 0, height: 0,
-                    borderLeft: '4.5px solid transparent',
-                    borderRight: '4.5px solid transparent',
-                    borderTop: '12px solid rgba(255,255,255,0.1)'
-                  }} />
-                </div>
-
-                {/* 居中五行字眼 */}
-                <div className="font-mystic" style={{ fontSize: '1.2rem', color: theme.color, fontWeight: 'bold', textShadow: `${theme.color} 0 0 10px`, zIndex: 5 }}>
-                  {luckyElement}
-                </div>
-              </motion.div>
-
-              <div style={{ fontSize: '0.5rem', color: 'var(--text-muted)', marginTop: '8px', opacity: 0.6 }}>
-                <Compass size={13} /> 触摸星罗盘加速旋转
-              </div>
-            </div>
-
-            {/* 仿 漫旅 MANLV 风格的迎新大字报 (带避世季2026徽章与中心文本框) */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%', padding: '0 10px', marginTop: '10px' }}>
-              <div style={{ flex: 1, textAlign: 'left' }}>
-                {/* 问候：早安/午安/晚安，曹同学 (带高还原度细节) */}
-                <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '8px', fontFamily: 'var(--font-main)', opacity: 0.85 }}>
-                  {getTimeGreeting(currentUser?.username || '探索者')}
-                </div>
-
-                {/* 大标题：说出你的出行愿望 玄途为你推演路线 */}
-                <h1 className="font-mystic" style={{
-                  fontSize: '2.1rem',
-                  lineHeight: '1.25',
-                  color: '#eae3d9',
-                  margin: '4px 0',
-                  fontWeight: 'normal',
-                  letterSpacing: '1px'
-                }}>
-                  说出你的出行愿望
-                </h1>
-                <h1 className="font-mystic" style={{
-                  fontSize: '2.1rem',
-                  lineHeight: '1.25',
-                  color: '#eae3d9',
-                  margin: '4px 0 14px 0',
-                  fontWeight: 'normal',
-                  letterSpacing: '1px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px'
-                }}>
-                  玄途为你推演路线 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: theme.color, display: 'inline-block', boxShadow: `0 0 8px ${theme.glow}` }} />
-                </h1>
-
-                {/* 精美金色渐变分割线带小金圆点 */}
-                <div style={{
-                  height: '2px',
-                  background: `linear-gradient(90deg, ${theme.color} 0%, rgba(255,255,255,0.05) 100%)`,
-                  width: '90px',
-                  marginBottom: '16px',
-                  position: 'relative'
-                }}>
-                  <div style={{
-                    position: 'absolute',
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '50%',
-                    background: theme.color,
-                    top: '-2px',
-                    right: '-3px',
-                    boxShadow: `0 0 6px ${theme.glow}`
-                  }} />
-                </div>
-
-                {/* 幸运五行与开运方位子文本 */}
-                <div style={{
-                  fontSize: '0.75rem',
-                  color: 'var(--text-secondary)',
-                  lineHeight: '1.5',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  opacity: 0.9
-                }}>
-                  <span style={{ color: theme.color }}>✦</span>
-                  <span>幸运五行属【<b>{luckyElement}</b>】</span>
-                  <span style={{ opacity: 0.3 }}>|</span>
-                  <span>宜往【<b>{currentDir.dir.split(' ')[0]}</b>】出行</span>
-                </div>
-              </div>
-
-              {/* 漫旅风格 top-right 黄金极奢微章 */}
-              <div style={{
-                background: 'rgba(226, 181, 83, 0.04)',
-                border: '1.5px solid rgba(226, 181, 83, 0.25)',
-                color: theme.color,
-                fontSize: '0.62rem',
-                padding: '4px 10px',
-                borderRadius: '20px',
-                fontFamily: 'var(--font-mystic)',
-                fontWeight: 'bold',
-                letterSpacing: '0.5px',
-                boxShadow: `inset 0 0 6px ${theme.glow}`,
                 flexShrink: 0,
-                marginTop: '4px'
-              }}>
-                玄途 · 2026
-              </div>
-            </div>
-
-            {/* 图2风格的中心高画质圆角对话文本输入框 */}
-            <div className="ai-landing-input" style={{
-              display: 'flex',
-              alignItems: 'center',
-              background: 'rgba(255, 255, 255, 0.04)',
-              border: '1.5px solid rgba(255, 255, 255, 0.1)',
-              borderRadius: '28px',
-              padding: '8px 10px 8px 12px',
-              width: '95%',
-              maxWidth: '430px',
-              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.35)',
-              backdropFilter: 'blur(12px)',
-              marginTop: '32px',
-              transition: 'border-color 0.2s',
-              position: 'relative'
-            }}
-            onFocusCapture={(e) => e.currentTarget.style.borderColor = theme.color}
-            onBlurCapture={(e) => e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.1)'}
-            >
-              {/* 左侧带 themed 背景的精致机器人图标框 */}
-              <div style={{
                 width: '36px',
                 height: '36px',
-                borderRadius: '8px',
+                borderRadius: '50%',
                 background: theme.badgeBg,
-                border: `1px solid ${theme.color}`,
+                border: `1.5px solid ${theme.color}`,
                 display: 'flex',
                 justifyContent: 'center',
                 alignItems: 'center',
-                fontSize: '1.15rem',
-                marginRight: '12px',
-                flexShrink: 0,
-                boxShadow: `0 0 6px ${theme.glow}`
+                color: theme.color,
+                boxShadow: `0 0 10px ${theme.glow}`
               }}>
-                <Orbit size={22} />
+                <Orbit size={19} />
               </div>
-
-              {/* 真实输入框 */}
-              <input
-                type="text"
-                placeholder={isDraggingImage ? '松开鼠标即可上传图片…' : pendingImage ? '已附带图片，补充你想问的问题…' : '告诉玄途，或直接拖拽 / Ctrl+V 粘贴图片…'}
-                value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
-                onPaste={handleChatPaste}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    handleSendMessage();
-                  }
-                }}
-                style={{
-                  flex: 1,
-                  background: 'transparent',
-                  border: 'none',
-                  outline: 'none',
-                  color: '#fff',
-                  fontSize: '0.82rem',
-                  fontFamily: 'var(--font-main)'
-                }}
-              />
-
-              {/* 上传图片按钮（支持群聊截图/种草图/塔罗牌视觉理解） */}
-              <button
-                type="button"
-                aria-label="上传图片"
-                title="上传群聊截图、种草图或塔罗牌"
-                onClick={() => imageInputRef.current?.click()}
-                style={{
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '50%',
-                  background: pendingImage ? 'rgba(216,180,108,0.2)' : 'rgba(255,255,255,0.06)',
-                  border: pendingImage ? '1px solid #d8b46c' : '1px solid rgba(255,255,255,0.1)',
-                  display: 'flex',
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  color: pendingImage ? '#f2d592' : '#c5cedd',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                  marginRight: '6px'
-                }}
-              >
-                <ImagePlus size={16} />
-              </button>
-
-              {/* 右侧圆圈发送箭头按钮 */}
-              <button
-                disabled={isLoading || (!inputValue.trim() && !pendingImage)}
-                onClick={() => handleSendMessage()}
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '50%',
-                  background: (inputValue.trim() || pendingImage) ? `linear-gradient(135deg, ${theme.color}, ${theme.accent})` : 'rgba(255,255,255,0.06)',
-                  border: 'none',
-                  display: 'flex',
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  color: (inputValue.trim() || pendingImage) ? '#000' : 'rgba(255,255,255,0.3)',
-                  cursor: (inputValue.trim() || pendingImage) ? 'pointer' : 'default',
-                  transition: 'all 0.2s',
-                  flexShrink: 0,
-                  outline: 'none'
-                }}
-              >
-                <ChevronRight size={18} />
-              </button>
+              <div style={{
+                flex: 1,
+                padding: '13px 15px',
+                borderRadius: '16px',
+                borderTopLeftRadius: '4px',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                color: '#f2ece2',
+                fontSize: '0.86rem',
+                lineHeight: 1.65,
+              }}>
+                <div style={{ fontSize: '0.72rem', color: theme.color, fontWeight: 600, marginBottom: '4px' }}>
+                  玄途 Agent · 幸运五行【{luckyElement}】
+                </div>
+                你好，{currentUser?.username || '探索者'}。可以直接问我任何出行问题、查询 12306 实时高铁、看目的地天气，或拖拽/粘贴群聊与种草截图给我分析。
+              </div>
             </div>
 
-            {pendingImage && (
-              <div style={{ marginTop: '10px', display: 'flex' }}>
-                <div style={{ position: 'relative', display: 'inline-block' }}>
-                  <img
-                    src={pendingImage}
-                    alt="待发送图片预览"
-                    style={{ width: '54px', height: '54px', borderRadius: '10px', objectFit: 'cover', display: 'block', border: '1px solid rgba(255,255,255,0.16)' }}
-                  />
-                  <button
-                    type="button"
-                    aria-label="移除图片"
-                    onClick={() => setPendingImage(null)}
-                    style={{ position: 'absolute', top: '-6px', right: '-6px', width: '20px', height: '20px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: '#141824', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              </div>
-            )}
-
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', paddingLeft: '46px' }}>
+              {[
+                '帮我查明天南京到杭州的高铁票',
+                '帮我规划这周末杭州两日松弛游，顺便看天气',
+                '我和对象分别从南京、深圳出发去杭州，怎么会合最顺？',
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => void handleSendMessage(prompt)}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: '999px',
+                    border: '1px solid rgba(212, 175, 55, 0.26)',
+                    background: 'rgba(212, 175, 55, 0.07)',
+                    color: 'rgba(246, 232, 198, 0.9)',
+                    fontSize: '0.74rem',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -3405,7 +3136,7 @@ export const AIPortalPage = () => {
 
       {/* 底部固定聊天输入底槽 (当用户已经开启对话后才显示) */}
       <AnimatePresence>
-        {hasUserMessages && (
+        {(
           <motion.div className="ai-chat-composer"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
